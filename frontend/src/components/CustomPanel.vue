@@ -2,14 +2,19 @@
 import { onMounted, ref } from 'vue'
 import type { PromptItem } from '../api/prompts'
 import { createPrompt, deletePrompt, getPrompts, selectPrompt, updatePrompt } from '../api/prompts'
+import type { RoleAttribute, RoleInfo } from '../api/roles'
 import { errorMessage } from '../api/client'
+import { useRolesStore } from '../stores/roles'
 import { useUiStore } from '../stores/ui'
 import ConfirmDialog from './ConfirmDialog.vue'
 import PromptCard from './PromptCard.vue'
 import PromptSheet from './PromptSheet.vue'
+import RoleCard from './RoleCard.vue'
+import RoleSheet from './RoleSheet.vue'
 
 type Tab = 'prompts' | 'roles'
 type SheetMode = 'view' | 'create' | 'edit'
+type RoleDraft = { name: string; description: string; attributes: RoleAttribute[]; avatar: string }
 
 const TABS: Array<{ id: Tab; label: string }> = [
   { id: 'prompts', label: '提示词' },
@@ -17,6 +22,7 @@ const TABS: Array<{ id: Tab; label: string }> = [
 ]
 
 const ui = useUiStore()
+const roles = useRolesStore()
 const tab = ref<Tab>('prompts')
 const view = ref<'grid' | 'list'>('grid')
 const prompts = ref<PromptItem[]>([])
@@ -28,6 +34,10 @@ const sheetOpen = ref(false)
 const sheetMode = ref<SheetMode>('view')
 const active = ref<PromptItem | null>(null)
 const deleteTarget = ref<PromptItem | null>(null)
+const roleSheetOpen = ref(false)
+const roleSheetMode = ref<SheetMode>('view')
+const activeRole = ref<RoleInfo | null>(null)
+const roleDeleteTarget = ref<RoleInfo | null>(null)
 
 async function load(): Promise<void> {
   loading.value = true
@@ -36,6 +46,7 @@ async function load(): Promise<void> {
     const state = await getPrompts()
     prompts.value = state.prompts
     selected.value = state.selected
+    await roles.load(true)
   } catch (error) {
     loadError.value = errorMessage(error)
   } finally {
@@ -105,7 +116,53 @@ async function confirmDelete(): Promise<void> {
   }
 }
 
-onMounted(() => load())
+function startRoleCreate(): void {
+  activeRole.value = null
+  roleSheetMode.value = 'create'
+  roleSheetOpen.value = true
+}
+
+function openRoleView(role: RoleInfo): void {
+  activeRole.value = role
+  roleSheetMode.value = 'view'
+  roleSheetOpen.value = true
+}
+
+function startRoleEdit(): void {
+  roleSheetMode.value = 'edit'
+}
+
+async function saveRole(draft: RoleDraft): Promise<void> {
+  saving.value = true
+  try {
+    if (roleSheetMode.value === 'create') await roles.create(draft)
+    else await roles.update(activeRole.value?.id || '', draft)
+    roleSheetOpen.value = false
+    ui.showToast('角色已保存')
+  } catch (error) {
+    ui.showToast(errorMessage(error), true)
+  } finally {
+    saving.value = false
+  }
+}
+
+async function confirmRoleDelete(): Promise<void> {
+  const target = roleDeleteTarget.value
+  if (!target) return
+  saving.value = true
+  try {
+    await roles.remove(target.id)
+    if (ui.activeRoleId === target.id) ui.activeRoleId = ''
+    roleDeleteTarget.value = null
+    ui.showToast('角色已删除')
+  } catch (error) {
+    ui.showToast(errorMessage(error), true)
+  } finally {
+    saving.value = false
+  }
+}
+
+onMounted(() => { void load() })
 </script>
 
 <template>
@@ -124,7 +181,7 @@ onMounted(() => load())
           {{ item.label }}
         </button>
       </div>
-      <div v-if="tab === 'prompts'" class="view-switch" :class="{ list: view === 'list' }" role="group" aria-label="提示词视图">
+      <div class="view-switch" :class="{ list: view === 'list' }" role="group" aria-label="视图">
         <button type="button" class="view-switch-btn" :class="{ active: view === 'grid' }" :aria-pressed="view === 'grid'" aria-label="网格视图" @click="view = 'grid'">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h5v5H2zm7 0h5v5H9zM2 9h5v5H2zm7 0h5v5H9z" fill="currentColor" /></svg>
         </button>
@@ -158,7 +215,25 @@ onMounted(() => load())
         />
       </div>
     </template>
-    <p v-else class="custom-empty">暂未支持...</p>
+    <template v-else>
+      <div class="prompt-toolbar">
+        <button type="button" class="custom-action" :disabled="loading" @click="startRoleCreate">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
+          <span>添加角色</span>
+        </button>
+      </div>
+      <p v-if="roles.error" class="custom-error" role="alert">{{ roles.error }}</p>
+      <div v-else class="prompt-list" :class="view">
+        <RoleCard
+          v-for="role in roles.roles"
+          :key="role.id"
+          :role="role"
+          @view="openRoleView(role)"
+          @remove="roleDeleteTarget = role"
+        />
+      </div>
+      <p v-if="!roles.roles.length" class="custom-empty">还没有角色</p>
+    </template>
 
     <PromptSheet
       v-if="sheetOpen"
@@ -170,6 +245,16 @@ onMounted(() => load())
       @close="sheetOpen = false"
     />
 
+    <RoleSheet
+      v-if="roleSheetOpen"
+      :mode="roleSheetMode"
+      :role="activeRole"
+      :busy="saving"
+      @save="saveRole"
+      @edit="startRoleEdit"
+      @close="roleSheetOpen = false"
+    />
+
     <ConfirmDialog
       :open="deleteTarget !== null"
       title="删除提示词"
@@ -177,6 +262,15 @@ onMounted(() => load())
       :busy="saving"
       @cancel="deleteTarget = null"
       @confirm="confirmDelete"
+    />
+
+    <ConfirmDialog
+      :open="roleDeleteTarget !== null"
+      title="删除角色"
+      :message="`删除角色「${roleDeleteTarget?.name || ''}」及其全部对话？此操作不可恢复。`"
+      :busy="saving"
+      @cancel="roleDeleteTarget = null"
+      @confirm="confirmRoleDelete"
     />
   </section>
 </template>

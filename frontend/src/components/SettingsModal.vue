@@ -13,6 +13,11 @@ function close(): void {
   ui.closeSettings()
 }
 
+function onBackdrop(event: MouseEvent): void {
+  if (event.button !== 0) return
+  close()
+}
+
 function onKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape') close()
 }
@@ -22,7 +27,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
 </script>
 
 <template>
-  <div class="modal" @click.self="close">
+  <div class="modal" @click.self="onBackdrop">
     <div class="modal-card settings-card" role="dialog" aria-modal="true" aria-labelledby="settings-title">
       <header class="modal-head">
         <div>

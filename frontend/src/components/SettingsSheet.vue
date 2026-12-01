@@ -4,6 +4,11 @@ import { onBeforeUnmount, onMounted } from 'vue'
 defineProps<{ title: string }>()
 const emit = defineEmits<{ close: [] }>()
 
+function onBackdrop(event: MouseEvent): void {
+  if (event.button !== 0) return
+  emit('close')
+}
+
 function onKeydown(event: KeyboardEvent): void {
   if (event.key !== 'Escape') return
   event.preventDefault()
@@ -34,7 +39,7 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to=".settings-card">
-    <div class="settings-sheet" @click.self="emit('close')">
+    <div class="settings-sheet" @click.self="onBackdrop">
       <section class="settings-sheet-card" role="dialog" aria-modal="true" :aria-label="title">
         <header class="settings-sheet-head">
           <h3>{{ title }}</h3>

@@ -11,6 +11,8 @@ The backend is built with Python, FastAPI, and LangChain; the frontend uses Vue,
 - Configure multiple providers and models, including per-model context, output, and reasoning settings.
 - Use native model tool calling for file operations, search, Git, commands, and background processes.
 - Delegate self-contained multi-step work to subagents with their own context and tool surface, including background completion and follow-up messages.
+- Manage custom prompts and role cards under Settings → Custom, including role avatars, key-value profile fields, and descriptions; the selected prompt replaces the identity and rules sections.
+- Chat in role mode with role-specific conversations, avatars, one bubble per dialogue line, and action pills, while keeping the composer minimal.
 - Work with documents, images, web content, and conversation attachments.
 - Persist conversations, compact context, track tasks, stream output, and receive background-task updates.
 - Review tool approvals with plan, build, edit, and yolo modes, permission rules, a tool capability matrix, command policies, and credential-path protections.

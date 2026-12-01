@@ -12,9 +12,11 @@ import json
 import os
 import queue
 import re
+import shutil
 import threading
 import uuid
 from collections import defaultdict
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable
@@ -50,6 +52,7 @@ from tools.paths import (
     resolve_readable_path,
 )
 from config.permission_rules import PermissionRulesStore, PermissionRuleset, load_project_rules
+from config.roles import RoleStore
 from config.store import (
     AppPaths,
     ModelStore,
@@ -58,8 +61,10 @@ from config.store import (
     ToolStore,
     WorkspaceStore,
 )
+from prompts.role import ROLE_TOOL_ENTRIES, build_role_system_prompt
 from tools.catalog import ToolActivation
 from tools.processes import ProcessManager
+from tools.registry import TOOL_SPECS
 from tools.sandbox import create_sandbox
 from tools.sandbox.config import SandboxConfigStore
 from tools.terminals import available_terminals
@@ -201,6 +206,24 @@ class PromptPayload(BaseModel):
 
 class PromptSelectPayload(BaseModel):
     id: str = ""
+
+
+class RoleAttributePayload(BaseModel):
+    key: str = ""
+    value: str = ""
+
+
+class RolePayload(BaseModel):
+    name: str = ""
+    description: str = ""
+    attributes: list[RoleAttributePayload] = []
+    avatar: str = ""
+
+
+class RoleChatPayload(BaseModel):
+    role_id: str = ""
+    session_id: str | None = None
+    message: str = ""
 
 
 class AnswerPayload(BaseModel):
@@ -458,6 +481,7 @@ def create_app(
     preferences = PreferencesStore(paths.preferences_file)
     prompts = PromptStore(paths.prompts_file)
     prompts.migrate_legacy(str(preferences.get().get("custom_system_prompt") or ""))
+    roles = RoleStore(Path(paths.data_dir) / "roles.json")
     sessions = SessionStore(memory_dir or settings.memory_dir)
     sandbox_config = SandboxConfigStore(Path(paths.data_dir) / "sandbox.json")
     sandbox = create_sandbox(config=sandbox_config)
@@ -489,6 +513,7 @@ def create_app(
     app.state.workspaces = workspaces
     app.state.preferences = preferences
     app.state.prompts = prompts
+    app.state.roles = roles
     app.state.permission_rules = PermissionRulesStore(paths.permissions_file)
     app.state.sessions = sessions
     app.state.sandbox = sandbox
@@ -542,6 +567,18 @@ def create_app(
         raise HTTPException(400, "还没有工作区，请先在左侧添加一个")
 
     app.state.extensions = extensions
+
+    def role_session_store(role_id: str) -> tuple[SessionStore, dict[str, Any]]:
+        """Return the role's private session store, rejecting unknown roles."""
+        role = roles.get(role_id)
+        if role is None:
+            raise HTTPException(404, "角色不存在")
+        root = (sessions.directory / "roles" / role_id).resolve()
+        try:
+            root.relative_to((sessions.directory / "roles").resolve())
+        except ValueError as exc:  # defensive: role ids come from the store
+            raise HTTPException(400, "角色目录无效") from exc
+        return SessionStore(root), role
 
     @app.on_event("shutdown")
     def close_extensions():
@@ -945,6 +982,183 @@ def create_app(
         except KeyError as exc:
             raise HTTPException(404, "提示词不存在") from exc
         return prompts.state()
+
+    # ---- 角色 ----
+    @app.get("/api/roles")
+    def list_roles():
+        return roles.state()
+
+    @app.post("/api/roles")
+    def create_role(payload: RolePayload):
+        try:
+            roles.create(
+                payload.name,
+                payload.description,
+                [item.model_dump() for item in payload.attributes],
+                payload.avatar,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return roles.state()
+
+    @app.put("/api/roles/{role_id}")
+    def update_role(role_id: str, payload: RolePayload):
+        try:
+            roles.update(
+                role_id,
+                name=payload.name,
+                description=payload.description,
+                attributes=[item.model_dump() for item in payload.attributes],
+                avatar=payload.avatar,
+            )
+        except KeyError as exc:
+            raise HTTPException(404, "角色不存在") from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return roles.state()
+
+    @app.delete("/api/roles/{role_id}")
+    def delete_role(role_id: str):
+        try:
+            roles.delete(role_id)
+        except KeyError as exc:
+            raise HTTPException(404, "角色不存在") from exc
+        folder = (sessions.directory / "roles" / role_id).resolve()
+        try:
+            folder.relative_to((sessions.directory / "roles").resolve())
+        except ValueError:
+            folder = None
+        if folder is not None:
+            shutil.rmtree(folder, ignore_errors=True)
+        return roles.state()
+
+    @app.get("/api/roles/{role_id}/sessions")
+    def list_role_sessions(role_id: str):
+        store, _role = role_session_store(role_id)
+        return {"sessions": [_session_summary(store, meta) for meta in store.list_sessions()]}
+
+    @app.get("/api/roles/{role_id}/sessions/{session_id}/messages")
+    def role_session_messages(role_id: str, session_id: str):
+        store, _role = role_session_store(role_id)
+        model_messages, meta = store.load(session_id)
+        display_messages = store.load_display(session_id) or model_messages
+        tokens, token_source = context_tokens(model_messages)
+        return {
+            "session_id": session_id,
+            "messages": _serialize_messages(display_messages),
+            "turns": meta.turns,
+            "compactions": meta.compactions,
+            "tokens": tokens,
+            "token_source": token_source,
+            "max_tokens": _context_limit(models.active()),
+            "usage": SessionUsage.from_dict(meta.usage).to_dict(),
+        }
+
+    @app.patch("/api/roles/{role_id}/sessions/{session_id}")
+    def update_role_session(role_id: str, session_id: str, payload: SessionPatch):
+        store, _role = role_session_store(role_id)
+        messages, meta = store.load(session_id)
+        if payload.title is not None:
+            meta.title = _clean_title(payload.title)[:80]
+        if payload.pinned is not None:
+            meta.pinned = bool(payload.pinned)
+        if not store.save(
+            session_id,
+            messages,
+            meta,
+            display_messages=store.load_display(session_id) or messages,
+        ):
+            raise HTTPException(500, "保存会话信息失败")
+        return {"session": _session_summary(store, meta)}
+
+    @app.delete("/api/roles/{role_id}/sessions/{session_id}")
+    def delete_role_session(role_id: str, session_id: str):
+        store, _role = role_session_store(role_id)
+        store.delete(session_id)
+        return {"ok": True}
+
+    @app.post("/api/role-chat")
+    def role_chat(payload: RoleChatPayload):
+        message = (payload.message or "").strip()
+        if not message:
+            raise HTTPException(400, "消息不能为空")
+        role_id = (payload.role_id or "").strip()
+        store, role = role_session_store(role_id)
+        model_cfg = models.active()
+        if model_cfg is None:
+            raise HTTPException(400, "还没有可用的模型，请先在设置里添加")
+
+        session_id = (payload.session_id or "").strip() or f"role-{uuid.uuid4().hex[:12]}"
+        if not store.path(session_id).exists():
+            store.save(session_id, [], SessionMeta(session_id=session_id))
+
+        role_model = replace(model_cfg, thinking="none")
+        enabled = {name for name in ROLE_TOOL_ENTRIES if name in TOOL_SPECS}
+        workspace = str(settings.default_workspace or Path.cwd())
+        try:
+            agent, summarizer = app.state.runtime_factory(
+                role_model,
+                enabled,
+                workspace,
+                tool_configs=tools.configs(),
+                session_id=session_id,
+                terminal="powershell",
+                sandbox=app.state.sandbox,
+                sandbox_config=sandbox_config.get(),
+                role_prompt=build_role_system_prompt(role),
+            )
+        except Exception as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+        session = ChatSession(
+            agent,
+            session_id,
+            store=store,
+            summarizer=summarizer,
+            model_context_window=role_model.context_length or settings.model_context_window,
+            max_output_tokens=role_model.max_output_tokens or None,
+        )
+
+        def stream():
+            yield _sse("meta", {"session_id": session_id, "role_id": role_id})
+            try:
+                for kind, data in session.ask_stream(message):
+                    if kind == "done":
+                        stats = session.stats()
+                        yield _sse(
+                            "done",
+                            {
+                                "session_id": session_id,
+                                "role_id": role_id,
+                                "text": data.text,
+                                "tokens": data.context_tokens,
+                                "token_source": data.token_source,
+                                "max_tokens": stats["max_tokens"],
+                                "messages": len(session.messages),
+                                "turns": session.meta.turns,
+                                "usage": data.usage_dict(),
+                                "session_usage": stats["usage"],
+                            },
+                        )
+                    elif kind == "compacted":
+                        yield _sse("compacted", {})
+                    elif kind in {"tool", "tool_result"}:
+                        yield _sse(kind, dict(data or {}))
+                    elif kind == "thought":
+                        yield _sse(
+                            "thought",
+                            data if isinstance(data, dict) else {"text": str(data)},
+                        )
+                    else:
+                        yield _sse(kind, {"text": str(data)})
+            except Exception as exc:  # the frontend shows this as the turn error
+                yield _sse("error", {"message": str(exc)})
+
+        return StreamingResponse(
+            stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     # ---- 权限规则 ----
     @app.get("/api/permissions")

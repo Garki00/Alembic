@@ -235,6 +235,7 @@ onBeforeUnmount(() => {
         'sidebar-collapsed': ui.sidebarCollapsed,
         'inspector-open': inspector.open,
         'inspector-overlay': inspectorOverlay,
+        'role-mode': ui.roleMode,
       }"
       :style="{
         '--sidebar-width': `${ui.sidebarWidth}px`,
@@ -250,16 +251,16 @@ onBeforeUnmount(() => {
     />
     <main ref="mainEl" class="main">
       <ChatTopbar />
-      <ProcessPanel v-if="processes.panelOpen" />
-      <SubagentPanel v-if="subagents.panelOpen" />
+      <ProcessPanel v-if="processes.panelOpen && !ui.roleMode" />
+      <SubagentPanel v-if="subagents.panelOpen && !ui.roleMode" />
       <ChatTranscript />
       <div ref="composerDock" class="composer-dock">
-        <TodoPanel v-if="chat.todos.length" :items="chat.todos" />
+        <TodoPanel v-if="chat.todos.length && !ui.roleMode" :items="chat.todos" />
         <ChatComposer />
       </div>
     </main>
     <Transition name="pane">
-      <InspectorSidebar v-if="inspector.open" />
+      <InspectorSidebar v-if="inspector.open && !ui.roleMode" />
     </Transition>
     </div>
   </div>
@@ -279,7 +280,7 @@ onBeforeUnmount(() => {
   <OnboardingModal v-if="workspace.ready && workspace.firstRun" />
   <SettingsModal v-else-if="ui.settingsOpen" />
   <WorkspaceModal v-if="ui.workspaceModalOpen" />
-  <SubagentApprovalBar />
+  <SubagentApprovalBar v-if="!ui.roleMode" />
   <GlobalTooltip />
   <ToastHost />
 </template>

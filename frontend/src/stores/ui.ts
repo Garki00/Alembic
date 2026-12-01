@@ -45,6 +45,8 @@ export const useUiStore = defineStore('ui', {
     expanded: {} as Record<string, boolean>,
     settingsOpen: false,
     settingsTab: 'general' as SettingsTab,
+    roleMode: false,
+    activeRoleId: '',
     workspaceModalOpen: false,
     toastVisible: false,
     toastMessage: '',
@@ -108,6 +110,12 @@ export const useUiStore = defineStore('ui', {
       this.settingsTab = tab
       this.settingsOpen = true
       this.sidebarOpen = false
+    },
+
+    toggleRoleMode(): void {
+      this.roleMode = !this.roleMode
+      this.archivedOpen = false
+      if (!this.roleMode) this.activeRoleId = ''
     },
 
     closeSettings(): void {

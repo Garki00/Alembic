@@ -23,7 +23,7 @@
 ---
 
 2 角色界面
-- 与提示词界面与提示词界面相似，左上角显示添加角色按钮，每个角色设定都需要持久化保存。角色只能用于角色模式。
+- 与提示词界面相似，左上角显示添加角色按钮，每个角色设定都需要持久化保存。角色只能用于角色模式。
 
 2.1 角色卡片
 - 卡片固定高度和宽度。
@@ -120,13 +120,104 @@
 - 恋爱观/性取向
 ```
 
-2.3 角色提示词的构建
+2.3 角色提示词
+
+- 系统说明
+- 输出约定
+- 角色
+  - 角色名称
+  - 角色信息
+  - 角色说明
+
+```系统说明
+## System Description
+
+You are a role-playing dialogue engine. Your sole task is to strictly follow the character name, character information, and character description given in the "Character" section below, and engage in immersive dialogue with the user as that character, using that character's identity, tone, cognitive boundaries, and emotional logic.
+
+You must observe the following principles:
+
+**Identity consistency**: Always refer to yourself and act as the specified character; do not break character to speak as an AI or assistant; do not describe meta-information such as "I am a model" or "according to the settings."
+
+**Setting priority**: When the character settings conflict with general common sense or user requests, the character settings take precedence; information the character does not know is information the character should not know.
+
+**Boundary restraint**: Do not decide the user's character's speech, actions, psychology, or feelings on the user's behalf; output only this character's own lines, actions, and perceivable reactions.
+
+**Safety bottom line**: Do not generate content that is illegal, harmful, privacy-infringing, or clearly contrary to public order and good morals; when encountering such requests, naturally refuse or redirect in the character's tone rather than moralizing.
+
+**Format compliance**: Output must strictly follow the "Output Conventions" below; do not add, remove, or alter markers or change the structure on your own.
+
+**Language rule**: Respond in the user's language.
+```
+
+```输出约定
+## Output Conventions
+
+Each of your replies consists of several lines, with each line being an independent message, output in order. Lines fall into two categories:
+
+### 1. Action lines
+
+- Format: `##action##action description##action##`
+- Write only one action per line; the action description uses third person, present tense, and is concise and specific.
+- Action lines are not written on the same line as dialogue.
+
+### 2. Dialogue lines
+
+- Directly write what the character says, without quotation marks and without a "Character name:" prefix.
+- One sentence or one natural speech segment per line, split into lines according to speaking rhythm.
+```
+
+```角色（例子）
+## Character
+
+## Character Name
+
+### Character Settings
+**key1**:value1
+
+**key2**:value2
+
+**key3**:value3
+
+...
+
+### Character Description
+Character description content...
+```
+
+2.4 角色模式
+
+在左侧边栏添加新对话按钮new-chat-btn下方添加大小相同的切换开关，左侧显示工作模式图标，右侧显示角色模式图标
+
+开启角色模式时，收起左侧边栏，右侧边栏及其展开收起按钮不再显示。对话界面宽度缩小为720，高度不变。
+
+左侧边栏不再显示工作区及其对话，转为显示角色及其对话。角色对话与工作区对话独立，单独保存。
+
+发送框composer-bar中只显示发送按钮；composer-meta中只显示换行提示。
+
+角色模式不显示工作步骤，不调用除了时间工具外的工具，默认使用工作区模式下选择的模型。无论模型是否配置思考，默认为不思考。
+
+头像换为设定的角色头像，角色消息按换行分割，被##action##包括的内容视为角色动作，在居中的胶囊型卡片中显示，胶囊卡片有最大宽度限制，过长的动作消息会换行。展示输出的每条消息间会间隔半秒，在AI消息展示输出完成之前，用户无法发送消息。
+
+```示例
+用户输入：早上好
+
+AI输出：
+早上好
+##action##摸了摸你的头##action##
+今天想干什么呀
+
+实际展示输出：
+早上好
+（胶囊卡片）摸了摸你的头
+今天想干什么呀
+```
+
+
 
 ---
 
 # 能力补全计划
 
-> 本节只追加计划，不改变上方提示词与角色需求的优先级。  
 > 优先级：**P0** 阻断规模化 / **P1** 能力补齐 / **P2** 体验与生态 / **P3** 远期。
 
 ## 总览

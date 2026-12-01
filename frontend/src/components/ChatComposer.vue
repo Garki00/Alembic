@@ -61,11 +61,13 @@ const menuProvider = computed(
 )
 const menuModels = computed(() => menuProvider.value?.models ?? [])
 const canSend = computed(
-  () => !chat.busy && Boolean(draft.value.trim() || attachments.value.length),
+  () => !chat.busy
+    && Boolean(draft.value.trim() || attachments.value.length)
+    && (!ui.roleMode || Boolean(ui.activeRoleId)),
 )
 /** 有没有真正可用的模型：没有时发送不会真正发出，只提示去配置。 */
 /** 有审批或提问时，输入区换成请求卡片，底部状态行保持不变 */
-const showRequest = computed(() => Boolean(chat.pendingApproval || chat.pendingQuestion))
+const showRequest = computed(() => !ui.roleMode && Boolean(chat.pendingApproval || chat.pendingQuestion))
 const hasModel = computed(() => Boolean(workspace.activeModel) && workspace.hasProvider)
 const noModelHint = ref(false)
 let noModelTimer: number | undefined
@@ -130,7 +132,7 @@ function resize(): void {
 }
 
 function send(): void {
-  if (chat.streaming || !workspace.activeWorkspace) return
+  if (chat.streaming || (!ui.roleMode && !workspace.activeWorkspace)) return
   // 没有可用模型时不发请求，只在底部提示一次，避免报错弹窗打断输入
   if (!hasModel.value) {
     flashNoModel()
@@ -138,6 +140,14 @@ function send(): void {
   }
   const text = draft.value.trim() || (attachments.value.length ? '请查看这些附件。' : '')
   if (!text) return
+  if (ui.roleMode) {
+    if (!ui.activeRoleId) return
+    draft.value = ''
+    toolsOpen.value = false
+    void nextTick(() => resize())
+    void chat.sendRole(text)
+    return
+  }
   const files = [...attachments.value]
   draft.value = ''
   attachments.value = []
@@ -481,10 +491,10 @@ onBeforeUnmount(() => {
 
 <template>
   <form
-    v-if="workspace.activeWorkspace"
+    v-if="ui.roleMode || workspace.activeWorkspace"
     ref="formEl"
     class="composer"
-    :class="{ 'composer-request': showRequest }"
+    :class="{ 'composer-request': showRequest, 'role-composer': ui.roleMode }"
     @submit.prevent="send"
   >
     <template v-if="showRequest">
@@ -501,13 +511,14 @@ onBeforeUnmount(() => {
     </template>
     <template v-else>
     <input
+      v-if="!ui.roleMode"
       ref="fileInput"
       type="file"
       class="composer-file-input"
       multiple
       @change="onFiles"
     />
-    <div v-if="toolsOpen" ref="toolsMenu" class="composer-tools-menu">
+    <div v-if="toolsOpen && !ui.roleMode" ref="toolsMenu" class="composer-tools-menu">
       <div class="composer-tool-section">
         <div class="composer-tool-title">添加</div>
         <button type="button" class="composer-tool-row" @click="chooseFile">
@@ -528,7 +539,7 @@ onBeforeUnmount(() => {
         </button>
       </div>
     </div>
-    <div v-if="attachments.length" class="composer-attachments">
+    <div v-if="attachments.length && !ui.roleMode" class="composer-attachments">
       <span v-for="(file, index) in attachments" :key="file.path" class="composer-attachment">
         <span class="composer-attachment-name">{{ file.name }}</span>
         <button
@@ -549,12 +560,12 @@ onBeforeUnmount(() => {
         rows="1"
         placeholder="输入消息，Enter 发送"
         autocomplete="off"
-        :disabled="chat.busy || !workspace.activeWorkspace"
+        :disabled="chat.busy || (!ui.roleMode && !workspace.activeWorkspace)"
         @input="resize"
         @keydown="onKeydown"
       ></textarea>
       <div class="composer-bar">
-        <div class="composer-bar-left">
+        <div v-if="!ui.roleMode" class="composer-bar-left">
           <button
             type="button"
             class="composer-plus"
@@ -672,7 +683,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div class="composer-bar-right">
-          <div>
+          <div v-if="!ui.roleMode">
             <button
               ref="modeButton"
               type="button"
@@ -709,7 +720,7 @@ onBeforeUnmount(() => {
             </FloatingMenu>
           </div>
           <button
-            v-if="chat.streaming"
+            v-if="chat.streaming && !ui.roleMode"
             type="button"
             class="btn-ghost composer-stop"
             @click="chat.stop()"
@@ -758,7 +769,7 @@ onBeforeUnmount(() => {
         </Transition>
       </div>
 
-      <div ref="statusEl" class="composer-status">
+      <div ref="statusEl" v-if="!ui.roleMode" class="composer-status">
       <div
         v-if="chat.cacheKnown"
         class="cache-stat"

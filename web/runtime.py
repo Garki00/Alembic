@@ -105,6 +105,7 @@ def build_runtime(
     workspace_id: str = "",
     subagent_models: Mapping[str, str] | None = None,
     custom_prompt: str = "",
+    role_prompt: str = "",
 ):
     """Return ``(agent, summarizer)`` for one conversation turn.
 
@@ -202,7 +203,7 @@ def build_runtime(
         search_enabled=any(contract.name == TOOL_SEARCH_NAME for contract in contracts),
     )
     visible = exposure.visible
-    system_prompt = build_system_prompt(
+    system_prompt = role_prompt.strip() or build_system_prompt(
         str(ctx.workspace) if ctx.workspace else "",
         tools=visible,
         deferred_tools=exposure.deferred,

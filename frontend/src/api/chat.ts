@@ -54,6 +54,41 @@ export async function streamChat(
   await readSSE(response.body.getReader(), onEvent)
 }
 
+/** Start one role-play turn; role sessions live outside workspace history. */
+export async function streamRoleChat(
+  payload: { role_id: string; session_id?: string | null; message: string },
+  onEvent: ChatEventHandler,
+  signal: AbortSignal,
+): Promise<void> {
+  const response = await fetch(apiUrl('/api/role-chat'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+      ...authHeaders(),
+    },
+    credentials: 'include',
+    body: JSON.stringify({
+      role_id: payload.role_id,
+      session_id: payload.session_id || undefined,
+      message: payload.message,
+    }),
+    signal,
+  })
+
+  if (!response.ok) {
+    let message = response.statusText || `HTTP ${response.status}`
+    try {
+      const data = await response.json()
+      message = errorDetail(data) || message
+    } catch (_) { /* 忽略非 JSON 错误体 */ }
+    throw new ApiError(message, response.status)
+  }
+  if (!response.body) throw new Error('当前浏览器不支持流式响应')
+
+  await readSSE(response.body.getReader(), onEvent)
+}
+
 /** Subscribe to background process status events. */
 export async function streamProcessEvents(
   onEvent: ChatEventHandler,

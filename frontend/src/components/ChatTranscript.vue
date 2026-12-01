@@ -1,11 +1,16 @@
 <script setup lang="ts">
 import { nextTick, onMounted, ref, watch } from 'vue'
 import AssistantMessage from './AssistantMessage.vue'
+import RoleMessage from './RoleMessage.vue'
 import UserMessage from './UserMessage.vue'
 import WelcomePanel from './WelcomePanel.vue'
 import { useChatStore } from '../stores/chat'
+import { useRolesStore } from '../stores/roles'
+import { useUiStore } from '../stores/ui'
 
 const chat = useChatStore()
+const roles = useRolesStore()
+const ui = useUiStore()
 const scroller = ref<HTMLElement | null>(null)
 
 function scrollToBottom(force = false): void {
@@ -34,14 +39,19 @@ onMounted(() => { void nextTick(() => scrollToBottom(true)) })
 </script>
 
 <template>
-  <section ref="scroller" class="transcript" aria-live="polite">
-    <WelcomePanel v-if="!chat.messages.length" />
+  <section ref="scroller" class="transcript" :class="{ 'role-transcript': ui.roleMode }" aria-live="polite">
+    <WelcomePanel v-if="!chat.messages.length && !ui.roleMode" />
     <template v-for="turn in chat.messages" :key="turn.id">
       <UserMessage
         v-if="turn.kind === 'user'"
         :content="turn.content"
         :attachments="turn.attachments"
         :created-at="turn.createdAt"
+      />
+      <RoleMessage
+        v-else-if="turn.kind === 'assistant' && ui.roleMode"
+        :turn="turn"
+        :role="roles.roleById(ui.activeRoleId) || null"
       />
       <AssistantMessage v-else-if="turn.kind === 'assistant'" :turn="turn" />
       <div v-else class="system-note">{{ turn.text }}</div>

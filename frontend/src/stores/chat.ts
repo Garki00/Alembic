@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { api, apiUrl, authHeaders, errorMessage } from '../api/client'
-import { streamChat } from '../api/chat'
+import { streamChat, streamRoleChat } from '../api/chat'
+import { getRoleMessages } from '../api/roles'
 import type {
   ApprovalDecision,
   ApprovalRequest,
@@ -28,6 +29,7 @@ import {
 } from '../types/chat'
 import { useUiStore } from './ui'
 import { useWorkspaceStore } from './workspace'
+import { useRolesStore } from './roles'
 
 interface SendOptions {
   attachments?: UserAttachment[]
@@ -362,6 +364,8 @@ export const useChatStore = defineStore('chat', {
   state: () => ({
     sessionId: null as string | null,
     draftWorkspaceId: null as string | null,
+    draftRoleId: '' as string,
+    roleRevealing: false,
     messages: [] as ChatTurn[],
     streaming: false,
     contextTokens: 0,
@@ -698,8 +702,136 @@ export const useChatStore = defineStore('chat', {
       this.stashLive()
       this.sessionId = null
       this.draftWorkspaceId = workspaceId
+      this.draftRoleId = ''
       this.streaming = false
       this.resetConversation()
+    },
+
+    /** Start an unsaved role conversation; the backend creates it on the first message. */
+    startRoleDraft(roleId: string): void {
+      if (!roleId) return
+      const ui = useUiStore()
+      this.stashLive()
+      this.sessionId = null
+      this.draftWorkspaceId = null
+      this.draftRoleId = roleId
+      ui.activeRoleId = roleId
+      this.streaming = false
+      this.resetConversation()
+    },
+
+    async openRoleSession(roleId: string, sessionId: string): Promise<void> {
+      const ui = useUiStore()
+      ui.activeRoleId = roleId
+      this.sessionId = sessionId
+      this.draftRoleId = ''
+      this.draftWorkspaceId = null
+      this.streaming = false
+      try {
+        const data = await getRoleMessages(roleId, sessionId)
+        if (this.sessionId !== sessionId) return
+        this.messages = mapHistory(data.messages || [])
+        this.turns = data.turns || 0
+        this.steps = 0
+        this.setContext(data.tokens, data.max_tokens)
+        this.setUsage(data.usage)
+        this.todos = []
+        this.bump()
+      } catch (error) {
+        if (this.sessionId !== sessionId) return
+        this.messages = []
+        throw error
+      }
+    },
+
+    async sendRole(message: string): Promise<void> {
+      const text = message.trim()
+      if (!text || this.streaming || this.runningSessionId) return
+      const ui = useUiStore()
+      const roles = useRolesStore()
+      const roleId = ui.activeRoleId || this.draftRoleId
+      if (!roleId) return
+
+      const startedAt = Date.now()
+      this.messages.push({
+        kind: 'user',
+        id: newId('user'),
+        content: text,
+        createdAt: startedAt,
+      })
+      this.messages.push(createAssistantTurn())
+      const assistant = this.messages[this.messages.length - 1] as AssistantTurn
+      assistant.startedAt = startedAt
+      assistant.streaming = true
+      this.streaming = true
+      this.runningSessionId = this.sessionId || 'role-pending'
+      this.bump()
+
+      const streamId = ++activeStream
+      const isCurrent = () => streamId === activeStream
+      let finalText = ''
+      const controller = new AbortController()
+      abortController = controller
+
+      try {
+        await streamRoleChat(
+          { role_id: roleId, session_id: this.sessionId, message: text },
+          (event, data) => {
+            if (!isCurrent()) return
+            if (event === 'meta') {
+              const sid = String(data.session_id || '')
+              if (sid) {
+                this.sessionId = sid
+                this.draftRoleId = ''
+                this.runningSessionId = sid
+              }
+              return
+            }
+            if (event === 'delta') {
+              finalText += String(data.text ?? '')
+              return
+            }
+            if (event === 'done') {
+              finalText = String(data.text || finalText)
+              return
+            }
+            if (event === 'error') {
+              assistant.error = String(data.message || '生成失败')
+            }
+          },
+          controller.signal,
+        )
+        if (!assistant.error) await this.revealRoleReply(assistant, finalText)
+        void roles.refreshSessions(roleId)
+      } catch (error) {
+        if (isCurrent()) assistant.error = errorMessage(error)
+      } finally {
+        if (isCurrent()) {
+          assistant.streaming = false
+          assistant.finishedAt = Date.now()
+          this.streaming = false
+          this.runningSessionId = null
+          this.roleRevealing = false
+          if (this.sessionId) this.syncStatus(this.sessionId)
+          this.bump()
+        }
+      }
+    },
+
+    /** Reveal one line every 500 ms; the composer stays disabled meanwhile. */
+    async revealRoleReply(assistant: AssistantTurn, text: string): Promise<void> {
+      const lines = text.replace(/\r\n?/g, '\n').split('\n')
+      this.roleRevealing = true
+      assistant.content = ''
+      for (let index = 0; index < lines.length; index += 1) {
+        assistant.content += `${index ? '\n' : ''}${lines[index]}`
+        this.bump()
+        if (index < lines.length - 1) {
+          // Role-mode messages appear one by one with a random 1-3 s pause.
+          await new Promise((resolve) => window.setTimeout(resolve, 1000 + Math.random() * 2000))
+        }
+      }
+      this.roleRevealing = false
     },
 
     async send(message: string, workspaceId?: string, options: SendOptions = {}): Promise<void> {

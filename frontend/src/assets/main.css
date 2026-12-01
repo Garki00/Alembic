@@ -194,6 +194,37 @@ html.resizing .inspector-resizer::after {
 }
 .new-chat-btn:active { transform: translateY(1px); }
 
+/* 工作模式 / 角色模式切换 */
+.app-mode-switch {
+    display: flex;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--paper-deep);
+    flex: none;
+}
+.app-mode-switch button {
+    flex: 1;
+    height: 27px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--soft);
+}
+.app-mode-switch button.active { background: var(--card); color: var(--emerald); box-shadow: 0 0 0 1px var(--border); }
+.app-mode-switch svg { width: 15px; height: 15px; }
+
+/* 角色模式：对话列收窄，右侧面板不参与布局 */
+.app.role-mode .message { max-width: 720px; }
+.app.role-mode .composer { width: min(720px, calc(100% - 56px)); }
+.app.role-mode .composer-bar { justify-content: flex-end; }
+.app.role-mode .composer-status { display: none; }
+
 /* 还没发消息的新对话占位（全局只有一个） */
 .session-item.draft {
     width: 100%;

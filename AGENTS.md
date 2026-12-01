@@ -16,8 +16,8 @@
 | `main.py` | CLI 入口（argparse + `ChatCLI`），含 `/status`、`/compact`、`/approvals` 等命令 |
 | `run_backend.py` | PyInstaller 入口，等价于 `python -m web` |
 | `agents/` | 模型/工具/引擎装配、会话与压缩、审批、用量与缓存、可选文本 ReAct、`agents/subagents/` 子代理 |
-| `config/` | 环境变量与路径解析、数据目录迁移、供应商/工具/工作区/偏好持久化 |
-| `prompts/` | 分层系统提示词（`sections/` + `builder.py`）、项目上下文加载、Git 快照、ReAct 模板 |
+| `config/` | 环境变量与路径解析、数据目录迁移、供应商/工具/工作区/偏好/提示词/角色持久化 |
+| `prompts/` | 分层系统提示词（`sections/` + `builder.py`）、角色模式提示词（`role.py`）、项目上下文加载、Git 快照、ReAct 模板 |
 | `tools/` | 工具实现与注册表、路径与命令策略、终端与进程、`tools/sandbox/` 命令沙盒 |
 | `web/` | FastAPI：`/api` 路由、SSE、审批与提问中继、后台任务事件、鉴权 |
 | `extensions/` | 原生插件、MCP 服务器、Skills 的发现与配置 |
@@ -118,6 +118,17 @@
 - `praise_subagent` 是实验性、默认关闭的设置项，只在子代理 `completed` 且该条目启用时生成点评；点评以正文行显示，不写回父模型上下文。
 - 修改 profile 解析、工具面或通知格式时同步 `docs/subagents.md` 与 `tests/subagent_test.py`。
 
+## 提示词与角色
+
+- 自定义提示词存 `data/prompts.json`，同一时间只有一个选中项；空选中表示内置默认提示词。提示词名称只用于界面标注，只有 `content` 进入模型。
+- 选中的提示词替换系统提示词的身份与规则两段；固定前缀、界面约定、工具指导与运行时公告仍由 `prompts/builder.py` 生成。接口为 `GET/POST /api/prompts`、`PUT/DELETE /api/prompts/{id}`、`POST /api/prompts/select`。
+- 旧版 `preferences.custom_system_prompt` 只在首次启动时迁移为一份提示词，之后不再作为生效来源。
+- 角色存 `data/roles.json`：名称与角色说明必填，信息为有序 key-value，头像只接受 JPG / JPEG / PNG 的 data URL。接口为 `GET/POST /api/roles`、`PUT/DELETE /api/roles/{id}`。
+- 角色会话与工作区会话完全分离：存放在 `memory/roles/<角色 ID>/`，使用独立的会话列表、历史与删除接口，不进入 `/api/sessions` 列表。
+- 角色模式的系统提示词由 `prompts/role.py` 固定生成：System Description、Output Conventions、Character（名称 / 信息 / 说明）。同一角色的提示词逐字节稳定，以便命中缓存。
+- `/api/role-chat` 使用当前激活模型并强制 `thinking="none"`，只启用 `get_current_time` / `list_timezones`，不注入 workspace 工具、审批、子代理或附件。
+- 角色会话支持重命名、置顶、删除；置顶状态与标题写入会话 JSON，列表按置顶优先、再按更新时间排序。
+
 ## 前端边界
 
 - Vue 3 + Vite + TypeScript + Pinia。组件在 `frontend/src/components/`，状态在 `frontend/src/stores/`，接口封装在 `frontend/src/api/`，纯函数在 `frontend/src/lib/`。
@@ -125,6 +136,12 @@
 - SSE 帧格式为 `event: xxx\ndata: {json}\n\n`，解析器依赖空行分隔；未知事件忽略。
 - 模型输出的 Markdown 必须经 `lib/markdown.ts` 转义后再 `v-html`，不直接把模型文本写入 `innerHTML`。
 - 通用设置只有一处：后端 `PreferencesStore`，前端 `workspace.preferences`。组件不另存 `localStorage`，否则刷新或换浏览器会分叉。
+- 侧栏工作区顺序是界面状态，存在 `ui.workspaceOrder` 并由 `localStorage` 持久化；拖动工作区后自动切换到手动排序，不写入 `preferences`。对话排序方式同样属于 `ui` 视图状态。
+- 设置左侧的「自定义」页包含提示词与角色：卡片与编辑页直接调用 `api/prompts.ts` / `api/roles.ts`，选中项、角色定义与头像全部由后端持久化，组件内不保存副本。
+- 角色信息辅助提示浮层使用 `Teleport` 到 `body` 的固定尺寸浮层，不参与表单布局；打开时锚定在 key 输入框右侧按钮，点击外部或窗口尺寸变化时收起。
+- 角色模式由 `ui.roleMode` 驱动：进入时保持左侧栏展开并打开最近更新的角色对话；隐藏右侧栏、后台任务/子代理/审批与待办，composer 只保留输入、发送和换行提示。
+- 角色对话使用 `RoleSidebar` / `RoleSessionRow` / `RoleMessage`：会话行提供置顶、重命名、删除；消息逐行渲染为独立气泡，动作行渲染为居中胶囊，展示间隔为 1–3 秒随机值并显示加载指示。
+- 角色会话只调用 `/api/roles/{id}/sessions*` 与 `/api/role-chat`，不要复用工作区会话接口或把角色会话混入 workspace store。
 - 会话切换时递增内部流版本，旧流回调不得污染新会话；流式渲染用 `requestAnimationFrame` 合并高频 `delta`。
 - 悬停说明使用原生 `title`，由 `GlobalTooltip` 统一接管为 `.ui-tooltip`；不新增组件级 tooltip。
 - 浮层菜单用 `FloatingMenu`（挂 body），删除确认用 `ConfirmDialog`（两次点击），不在列表 DOM 内自建浮层。
@@ -135,7 +152,7 @@
 - 数据根目录默认 `%APPDATA%\Alembic`（Windows）/ `~/Library/Application Support/Alembic`（macOS）/ `$XDG_DATA_HOME/Alembic`（Linux），`ALEMBIC_HOME` 可覆盖。
 - 业务数据与 Electron 自身 profile 分属两个目录：`%APPDATA%\Alembic` 存配置与会话，`%LOCALAPPDATA%\Alembic` 存缓存与运行日志。
 - 首次启动把仓库里的 `data/`、`memory/` 复制到数据目录；只复制、不删除。
-- 配置文件包括 `models.json`、`tools.json`、`workspace.json`、`preferences.json`、`permissions.json`、`prompts.json`、`sandbox.json`、`sandbox-users.json`、`sandbox-setup.json` 与会话目录 `memory/`。
+- 配置文件包括 `models.json`、`tools.json`、`workspace.json`、`preferences.json`、`permissions.json`、`prompts.json`、`roles.json`、`sandbox.json`、`sandbox-users.json`、`sandbox-setup.json` 与会话目录 `memory/`；角色对话单独存放在 `memory/roles/<角色 ID>/`。
 - 主要环境变量：`ALEMBIC_HOME`、`DATA_DIR`、`MEMORY_DIR`、`WORKSPACE_DIR`、`SESSION_ID`、`MODEL_NAME`、`DEEPSEEK_API_KEY`、`AGENT_ENGINE`、`ALEMBIC_TOKEN`、`WEB_HOST`/`WEB_PORT`、`CORS_ORIGINS`、`APPROVAL_TIMEOUT`、`QUESTION_TIMEOUT`。完整列表与默认值见 `README.md` 与 `config/settings.py`。
 
 ## 桌面外壳与打包
