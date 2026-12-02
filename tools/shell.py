@@ -147,7 +147,7 @@ def _run_process(
     if ctx.sandbox is None or ctx.sandbox_policy is None:
         raise sandbox_unavailable(
             "No command sandbox is available; the command was not run.",
-            hint="Run scripts/setup-sandbox.ps1 as administrator.",
+            hint="This platform has no supported command sandbox.",
         )
 
     started = time.monotonic()
@@ -250,7 +250,7 @@ def build_shell_tools(ctx: ToolContext) -> list:
         if chosen == "wsl":
             return tool_error(
                 "sandbox_unsupported",
-                "WSL terminals are not supported under the Windows sandbox: WSL processes do not inherit the sandbox token.",
+                "WSL terminals are not supported under the Windows sandbox: WSL processes do not inherit the restricted token.",
                 hint="Use powershell / cmd / gitbash; use a separate Linux sandbox backend when WSL is required.",
             )
         try:

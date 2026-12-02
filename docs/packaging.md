@@ -46,7 +46,7 @@ locales\ / *.dll / *.pak      Electron/Chromium 运行时
 resources\app.asar           Electron 外壳
 resources\frontend\          Vue 构建产物
 resources\backend\           PyInstaller 后端 + runtimes/win32-x64
-resources\install\           setup-sandbox.ps1 / nsis-postinstall.ps1 / uninstall-worker.ps1
+resources\install\           nsis-postinstall.ps1 / uninstall-worker.ps1
 ```
 
 ## 2. 构建准备
@@ -125,9 +125,7 @@ powershell -ExecutionPolicy Bypass -File packaging\build-release.ps1
 构建开始前的校验会直接报错，而不是生成名称或安装行为不一致的产物。`-Plan` 会打印
 解析后的产品名、应用 ID、发布者、架构与最低系统版本。
 
-`installDir` 与 `sandbox.*` 是描述性字段，构建脚本不读取；安装目录由产品名推导，
-沙盒账户、防火墙与代理端口以 `packaging/install/nsis-postinstall.ps1`、
-`scripts/setup-sandbox.ps1` 和 `tools/sandbox/` 的实现为准。
+`installDir` 是描述性字段，构建脚本不读取；安装目录由产品名推导。
 
 开发版示例：
 
@@ -148,7 +146,7 @@ powershell -ExecutionPolicy Bypass -File packaging\build-release.ps1 -Dev
 - 安装位置之后是 `packaging/nsis/installer.nsh` 追加的「安装选项」页：说明安装内容，并提供
   `创建桌面快捷方式`、`创建开始菜单快捷方式` 两个默认勾选的选项；
 
-运行时（Node / Python / pnpm）和 Windows 命令沙盒是必需组件，选项页只允许调整快捷方式。
+运行时（Node / Python / pnpm）是必需组件，选项页只允许调整快捷方式。
 
 位图（欢迎页 / 完成页侧栏、页眉、卸载侧栏）由
 [packaging/tools/make-nsis-assets.ps1](../packaging/tools/make-nsis-assets.ps1)
@@ -161,13 +159,12 @@ NSIS 负责解压应用文件；随后调用
 [packaging/install/nsis-postinstall.ps1](../packaging/install/nsis-postinstall.ps1)：
 
 1. 校验内置 Node / Python / pnpm 可执行；
-2. 运行 `resources\install\setup-sandbox.ps1`，创建离线 / 允许两个本地账户和离线防火墙规则；
-3. 按选项创建公共桌面 / 开始菜单快捷方式；
-4. 复制出 `ALEMBIC-Uninstall.exe`；
-5. 写 `HKLM` 卸载项和 `App Paths`；
-6. 写 `install.json`。
+2. 按选项创建公共桌面 / 开始菜单快捷方式；
+3. 复制出 `ALEMBIC-Uninstall.exe`；
+4. 写 `HKLM` 卸载项和 `App Paths`；
+5. 写 `install.json`。
 
-失败时脚本回滚本次创建的快捷方式、注册表项和沙盒；NSIS 删除不完整的安装目录。
+失败时脚本回滚本次创建的快捷方式与注册表项；NSIS 删除不完整的安装目录。
 
 覆盖安装直接运行新版本安装包。用户数据位于 `%APPDATA%\Alembic`，不在安装目录内，
 升级不会清除；卸载时可选择是否删除。
@@ -189,7 +186,6 @@ NSIS 负责解压应用文件；随后调用
 卸载界面仍是 Electron 页面（`desktop/uninstall.html`），读取 `install.json` 后通过 UAC
 调用 `packaging/install/uninstall-worker.ps1`。可选项：
 
-- 删除命令沙盒账户与防火墙规则（仅当 `install.json` 记录沙盒由 ALEMBIC 创建时默认勾选）；
 - 删除用户数据（默认不勾选；工作区目录不受影响）。
 
 Windows 不允许删除正在运行的 exe。为了让安装目录在卸载页面还开着时就能被删空，卸载器
@@ -249,7 +245,7 @@ Windows 不允许删除正在运行的 exe。为了让安装目录在卸载页�
 - `nsis-postinstall.ps1` 的运行时/资源校验（如适用）；
 - `release.config.json` 中受影响的身份或选项字段。
 
-随安装包分发的 `.ps1`（`scripts/setup-sandbox.ps1`、`packaging/install/*.ps1`）必须保存为
+随安装包分发的 `.ps1`（`packaging/install/*.ps1`）必须保存为
 UTF-8 with BOM：安装器用 Windows PowerShell 5.1 执行，无 BOM 的 UTF-8 会按 ANSI 代码页
 解析，中文会让字符串截断并报语法错误（卸载 worker 会直接退出，界面显示「卸载未完成」）。
 `build-release.ps1` 构建前和 `tests/packaging_test.py` 都会检查这一点。
@@ -289,7 +285,6 @@ electron-builder 会签名应用 exe 和 NSIS 安装包。
 | 安装时提示无法写入 Program Files | 确认 UAC 已允许；安装器默认请求管理员 |
 | 安装后启动没有页面 | 查看 `%LOCALAPPDATA%\Alembic\runtime\desktop.log`；确认不是被 SmartScreen 拦截 |
 | SmartScreen 未知发布者 | 配置代码签名；当前安装包未签名 |
-| 命令沙盒不可用 | 查看安装日志；确认安装时 UAC 使用的是运行 ALEMBIC 的同一管理员账户 |
 | 卸载后目录仍在 / 日志停在「删除安装目录…」 | 查看 `%TEMP%\alembic-uninstall-run-*\uninstall.log`；卸载器从 `%TEMP%` 副本运行后目录在页面存在时就会被删除，失败通常是杀软/索引器短暂占用，worker 会重试 60 秒并写原因 |
 | 卸载界面报「卸载未完成」 | 查看 `%TEMP%\alembic-uninstall-run-*\uninstall.log`；若出现中文乱码或语法错误，说明安装包里的 `.ps1` 缺少 UTF-8 BOM |
 | 卸载提示「无法启动卸载程序」 | 卸载器需要先把约 119 MB 运行文件复制到 `%TEMP%`；检查磁盘空间与杀软拦截，失败会明确报错，不会退回到边运行边删的旧路径 |
@@ -304,7 +299,6 @@ electron-builder 会签名应用 exe 和 NSIS 安装包。
 ## 11. 安全边界与限制
 
 - 安装器和主程序都以管理员运行；每次启动都会弹 UAC，这是当前产品要求。
-- 沙盒凭据是 DPAPI `CurrentUser` 加密；安装时使用哪个管理员账户，应用也应以该账户运行。
 - 按机器安装到 `Program Files`，卸载需要管理员。
 - 当前未签名；正式分发前应配置 EV/OV 代码签名。
 - 没有自动更新；升级时运行新安装包，安装目录被替换，`%APPDATA%` 下的用户数据保留。

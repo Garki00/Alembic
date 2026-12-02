@@ -2,16 +2,16 @@
 """Command sandbox interfaces.
 
 Production command execution must go through :class:`SandboxRunner`. The
-runner is responsible for creating the child process, applying filesystem and
-network policy, and returning a process handle with inherited restrictions.
-There is deliberately no "run without sandbox" method.
+runner creates the child process, applies the filesystem policy, and returns a
+handle with the inherited restrictions. There is deliberately no
+"run without sandbox" method.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Mapping, Protocol
+from typing import Any, Protocol
 
 
 class SandboxError(RuntimeError):
@@ -26,24 +26,11 @@ class SandboxError(RuntimeError):
 
 @dataclass(frozen=True)
 class SandboxPolicy:
-    """Filesystem and network policy for one command."""
+    """Filesystem policy for one command."""
 
     workspace: Path
     session_id: str = "default"
-    network: str = "allow"  # offline | allow
-    allowed_domains: tuple[str, ...] = ()
-    allowed_ports: tuple[int, ...] = (443, 80)
-    extra_read_roots: tuple[Path, ...] = ()
     temp_dir: Path | None = None
-    proxy_url: str = ""
-
-    def normalized_network(self) -> str:
-        value = (self.network or "allow").strip().lower()
-        # ``allowlist`` was the pre-1.0 online mode. Keep accepting it so old
-        # configuration files still load, but it now means open network access.
-        if value in {"allow", "allowlist"}:
-            return "allow"
-        return "offline"
 
 
 @dataclass
@@ -67,8 +54,7 @@ class SandboxStatus:
     backend: str
     platform: str
     detail: str = ""
-    network_modes: tuple[str, ...] = ("offline", "allow")
-    allowed_domains: tuple[str, ...] = ()
+    enforcement: str = "partial"
     reasons: tuple[str, ...] = ()
 
     def public(self) -> dict[str, Any]:
@@ -77,8 +63,7 @@ class SandboxStatus:
             "backend": self.backend,
             "platform": self.platform,
             "detail": self.detail,
-            "network_modes": list(self.network_modes),
-            "allowed_domains": list(self.allowed_domains),
+            "enforcement": self.enforcement,
             "reasons": list(self.reasons),
         }
 
@@ -110,7 +95,7 @@ class SandboxRunner(Protocol):
         *,
         command: str,
         cwd: Path,
-        env: Mapping[str, str],
+        env: dict[str, str],
         policy: SandboxPolicy,
         stdout_path: Path | None = None,
         stderr_path: Path | None = None,

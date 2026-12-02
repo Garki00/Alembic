@@ -27,7 +27,7 @@ The backend is built with Python, FastAPI, and LangChain; the frontend uses Vue,
 - Python 3.11+
 - [uv](https://docs.astral.sh/uv/)
 - Node.js and npm
-- Windows 10 1809+ x64 for the native command sandbox
+- Windows 10 1809+ x64
 
 ### Install and Run
 
@@ -37,14 +37,9 @@ cd frontend
 npm install
 cd ..
 
-# Windows command sandbox; run once as administrator
-.\scripts\setup-sandbox.ps1
-
 # Start the backend and frontend, then open the browser
 .\scripts\dev.ps1
 ```
-
-When upgrading from the old `allowlist` network policy, rerun `setup-sandbox.ps1` to remove the online account's legacy firewall rules.
 
 The default address is `http://127.0.0.1:5173`.
 
@@ -59,7 +54,7 @@ cd frontend
 npm run dev
 ```
 
-Sandbox initialization can be skipped when command tools are not needed. To run commands, initialize the sandbox and review the approval and network policies first.
+Commands run under a restricted token: writes are limited to the workspace and the task temp directory, with no extra sandbox setup.
 
 ### Desktop Installer
 
@@ -79,7 +74,7 @@ powershell -ExecutionPolicy Bypass -File packaging\build-release.ps1 -Dev
 The artifact is `build\release\out\ALEMBIC-Setup-<version>-x64.exe`. The installer is
 native NSIS and runs the standard Modern UI2 wizard: the target directory is chosen on
 the directory page, followed by one options page for the two shortcuts. The bundled
-runtimes and the Windows command sandbox are always installed. Both the installer and
+runtimes are always installed. Both the installer and
 the app default to administrator elevation. See
 [Desktop packaging and release](docs/packaging.md) for versioning, the install flow,
 developer naming, extension points, and code signing.
@@ -104,7 +99,7 @@ The CLI requires `DEEPSEEK_API_KEY` and `MODEL_NAME`. Configure browser provider
 - The API listens on the loopback interface by default. Before exposing it to a network, configure an access token, restrict the bind address and CORS origins, and use protected transport.
 - Never commit API keys, MCP credentials, or other secrets. Treat application configuration and conversation files as sensitive data.
 - Tool calls are governed by approval, tool enablement, and command policy. Native plugins and MCP servers are trusted extensions; install and enable only sources you have reviewed.
-- The Windows command sandbox uses dedicated local users, workspace ACLs, and process-tree control. Network access is allowed by default: children only receive proxy environment variables and are not firewalled; switching to offline enables the firewall block. Command execution fails closed when the sandbox is unavailable.
+- The Windows command sandbox uses a restricted token to limit writes to the workspace and the task temp directory. Reads and network access are not restricted; out-of-bound writes are denied. Command execution fails closed when the sandbox is unavailable.
 - Model output, web content, plugin descriptions, and MCP results are untrusted data. They do not grant authorization or replace security review.
 
 ## Development

@@ -67,7 +67,6 @@ from tools.catalog import ToolActivation
 from tools.processes import ProcessManager
 from tools.registry import TOOL_SPECS
 from tools.sandbox import create_sandbox
-from tools.sandbox.config import SandboxConfigStore
 from tools.terminals import available_terminals
 from tools.todo import TodoStore
 from web.approvals import ApprovalBroker, ApprovalRegistry
@@ -245,12 +244,6 @@ class PreferencesPayload(BaseModel):
     subagent_models: dict[str, str] | None = None
     #: User-provided identity body that replaces the default system prompt text.
     custom_system_prompt: str | None = None
-
-
-class SandboxConfigPayload(BaseModel):
-    network: str | None = None
-    allowed_domains: list[str] | None = None
-    allowed_ports: list[int] | None = None
 
 
 class PermissionRulesPayload(BaseModel):
@@ -486,8 +479,7 @@ def create_app(
     prompts.migrate_legacy(str(preferences.get().get("custom_system_prompt") or ""))
     roles = RoleStore(Path(paths.data_dir) / "roles.json")
     sessions = SessionStore(memory_dir or settings.memory_dir)
-    sandbox_config = SandboxConfigStore(Path(paths.data_dir) / "sandbox.json")
-    sandbox = create_sandbox(config=sandbox_config)
+    sandbox = create_sandbox()
 
     app = FastAPI(title="ALEMBIC Workspace", version="0.1.0")
     # 桌面外壳会注入随机 token；不设则保持「本机直接打开就能用」的旧行为。
@@ -520,7 +512,6 @@ def create_app(
     app.state.permission_rules = PermissionRulesStore(paths.permissions_file)
     app.state.sessions = sessions
     app.state.sandbox = sandbox
-    app.state.sandbox_config = sandbox_config
     app.state.runtime_factory = runtime_factory
     app.state.locks: dict[str, threading.Lock] = defaultdict(threading.Lock)
     # 每个会话当前一轮的取消信号；停止生成时同时中断前台命令。
@@ -656,25 +647,10 @@ def create_app(
                 "backend": "none",
                 "platform": "unsupported",
                 "detail": "当前平台没有原生沙盒后端。",
-                "network_modes": [],
-                "allowed_domains": [],
+                "enforcement": "none",
                 "reasons": ["unsupported_platform"],
             }
         return status.public()
-
-    @app.get("/api/sandbox/config")
-    def sandbox_config_get():
-        return {"config": sandbox_config.get()}
-
-    @app.put("/api/sandbox/config")
-    def sandbox_config_put(payload: SandboxConfigPayload):
-        try:
-            updated = sandbox_config.update(payload.model_dump(exclude_none=True))
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
-        if app.state.sandbox is not None:
-            app.state.sandbox.close()
-        return {"config": updated}
 
     # ---- 后台任务视图 ----
     @app.get("/api/processes/events")
@@ -805,11 +781,9 @@ def create_app(
                 "backend": "none",
                 "platform": "unsupported",
                 "detail": "当前平台没有原生沙盒后端。",
-                "network_modes": [],
-                "allowed_domains": [],
+                "enforcement": "none",
                 "reasons": ["unsupported_platform"],
             },
-            "sandbox_config": sandbox_config.get(),
             "terminals": [
                 {
                     "value": item.value,
@@ -1114,7 +1088,6 @@ def create_app(
                 session_id=session_id,
                 terminal="powershell",
                 sandbox=app.state.sandbox,
-                sandbox_config=sandbox_config.get(),
                 role_prompt=build_role_system_prompt(role),
             )
         except Exception as exc:
@@ -1517,7 +1490,6 @@ def create_app(
                         session_id, ToolActivation()
                     ),
                     sandbox=app.state.sandbox,
-                    sandbox_config=sandbox_config.get(),
                     custom_prompt=app.state.prompts.selected_content(),
                 )
             except Exception as exc:
@@ -1737,8 +1709,7 @@ def create_app(
                 activation=activation,
                 cancel_event=cancel_event,
                 sandbox=app.state.sandbox,
-                sandbox_config=sandbox_config.get(),
-                subagents=app.state.subagents,
+                    subagents=app.state.subagents,
                 workspace_id=workspace_id,
                 subagent_models=prefs.get("subagent_models") or {},
                 image_model=models.active_image(),

@@ -103,7 +103,6 @@ def build_runtime(
     activation: ToolActivation | None = None,
     cancel_event=None,
     sandbox=None,
-    sandbox_config: Mapping[str, Any] | None = None,
     subagents: SubagentManager | None = None,
     workspace_id: str = "",
     subagent_models: Mapping[str, str] | None = None,
@@ -138,16 +137,11 @@ def build_runtime(
     enabled_entries = set(enabled_tools)
     enabled_names = enabled_tool_names(enabled_entries)
     active = activation or ToolActivation()
-    cfg = dict(sandbox_config or {})
     policy = None
     if sandbox is not None and workspace:
         policy = SandboxPolicy(
             workspace=Path(workspace).expanduser().resolve(),
             session_id=session_id,
-            network=str(cfg.get("network") or "allow"),
-            allowed_domains=tuple(cfg.get("allowed_domains") or ()),
-            allowed_ports=tuple(int(item) for item in (cfg.get("allowed_ports") or (443, 80))),
-            proxy_url=f"http://127.0.0.1:{cfg.get('proxy_port', 47831)}",
         )
     ctx = tool_context(
         workspace,
@@ -190,7 +184,6 @@ def build_runtime(
                 activation=active,
                 sandbox=sandbox,
                 sandbox_policy=policy,
-                sandbox_config=dict(cfg),
                 cancel_event=cancel_event,
                 vision=ctx.vision,
                 image_generator=ctx.image_generator,

@@ -147,10 +147,9 @@ function Assert-ReleaseConfig {
 
 Assert-ReleaseConfig
 
-# 随安装包分发、并由 powershell.exe 5.1 执行的脚本；缺 BOM 时中文会导致解析失败，
-# 表现为安装后卸载界面报「卸载未完成」。
+# 由 powershell.exe 5.1 执行的脚本；缺 BOM 时中文会导致解析失败，
+# 安装后表现为「卸载未完成」等难以定位的语法错误。
 foreach ($relative in @(
-    "scripts\setup-sandbox.ps1",
     "packaging\install\uninstall-worker.ps1",
     "packaging\install\nsis-postinstall.ps1"
 )) {
@@ -268,7 +267,6 @@ foreach ($relative in @(
     "resources\frontend\index.html",
     "resources\backend\alembic-backend.exe",
     "resources\backend\runtimes\win32-x64\installed.json",
-    "resources\install\setup-sandbox.ps1",
     "resources\install\uninstall-worker.ps1",
     "resources\install\nsis-postinstall.ps1"
 )) {

@@ -19,7 +19,6 @@ param(
     [string]$LocalAppData = "",
     [string]$OwnerName = "",
     [int]$UninstallerPid = 0,
-    [switch]$RemoveSandbox,
     [switch]$RemoveUserData
 )
 
@@ -208,32 +207,6 @@ function Remove-Shortcuts {
     }
 }
 
-function Remove-Sandbox {
-    $setup = Join-Path $script:FullInstallDir "resources\install\setup-sandbox.ps1"
-    if (-not (Test-Path -LiteralPath $setup)) {
-        Add-Warning "安装目录里缺少 setup-sandbox.ps1，跳过沙盒清理。"
-        return
-    }
-    $powershell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
-    $previousHome = $env:ALEMBIC_HOME
-    if ($AppHome) { $env:ALEMBIC_HOME = $AppHome }
-    try {
-        $arguments = @(
-            "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $setup, "-Uninstall"
-        )
-        & $powershell @arguments 2>&1 | ForEach-Object { Write-Log ([string]$_) }
-        if ($LASTEXITCODE -ne 0) {
-            Add-Warning "setup-sandbox.ps1 -Uninstall 退出码 $LASTEXITCODE。"
-        } else {
-            Write-Log "已移除沙盒账户与防火墙规则。"
-        }
-    } catch {
-        Add-Warning "移除沙盒失败：$($_.Exception.Message)"
-    } finally {
-        $env:ALEMBIC_HOME = $previousHome
-    }
-}
-
 function Remove-UserData {
     $candidates = New-Object System.Collections.ArrayList
     foreach ($path in @($AppHome, $LocalAppData)) {
@@ -318,14 +291,6 @@ try {
     Start-Step "shortcuts" "删除快捷方式…" 18
     Remove-Shortcuts
     Complete-Step "shortcuts" "快捷方式已处理。" 24
-
-    if ($RemoveSandbox) {
-        Start-Step "sandbox" "移除命令沙盒账户与防火墙规则…" 28
-        Remove-Sandbox
-        Complete-Step "sandbox" "命令沙盒已处理。" 42
-    } else {
-        Skip-Step "sandbox" "保留命令沙盒账户。" 42
-    }
 
     if ($RemoveUserData) {
         Start-Step "userdata" "删除用户数据…" 46

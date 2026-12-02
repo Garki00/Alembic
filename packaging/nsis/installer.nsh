@@ -66,7 +66,7 @@ Function NsisOptionsPageCreate
   CreateFont $1 "Microsoft YaHei UI" "12" "700"
   SendMessage $0 ${WM_SETFONT} $1 1
 
-  ${NSD_CreateLabel} 0 18u 100% 34u "安装器将安装 ALEMBIC 主程序、内置运行时（Node、Python、pnpm）以及 Windows 命令沙盒。$\r$\n运行时与命令沙盒是必需组件，不能取消安装。"
+  ${NSD_CreateLabel} 0 18u 100% 34u "安装器将安装 ALEMBIC 主程序与内置运行时（Node、Python、pnpm）。$\r$\n运行时是必需组件，不能取消安装。"
   Pop $0
 
   ${NSD_CreateCheckbox} 0 60u 100% 12u "创建桌面快捷方式"
@@ -134,11 +134,10 @@ alembic_prepare_done:
     DeleteRegKey HKLM "${UNINSTALL_REGISTRY_KEY_2}"
   !endif
 
-  DetailPrint "配置运行时与命令沙盒…"
+  DetailPrint "配置内置运行时…"
   ; NSIS is a 32-bit process, so "$SYSDIR\WindowsPowerShell" would start the
-  ; 32-bit PowerShell. That one has no LocalAccounts module (Get-LocalUser) and
-  ; redirects HKLM\SOFTWARE to Wow6432Node. Sysnative addresses the 64-bit
-  ; PowerShell from a 32-bit process.
+  ; 32-bit PowerShell and redirect HKLM\SOFTWARE to Wow6432Node. Sysnative
+  ; addresses the 64-bit PowerShell from a 32-bit process.
   StrCpy $2 "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
   IfFileExists "$2" alembic_powershell_ready
   StrCpy $2 "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"

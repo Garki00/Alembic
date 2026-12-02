@@ -941,7 +941,6 @@ function registerUninstallIpc() {
       owner: receipt.owner || "",
       appHome: receipt.app_home || receipt.paths?.app_home || "",
       localAppData: receipt.paths?.local_app_data || "",
-      sandbox: receipt.sandbox || { requested: false, created: false, users: [] },
       options: receipt.options || {},
       estimatedSizeKb: receipt.estimated_size_kb || 0,
     };
@@ -982,7 +981,6 @@ function registerUninstallIpc() {
       "-OwnerName", psQuote(ownerName),
       "-UninstallerPid", String(process.pid),
     ];
-    if (options && options.removeSandbox) args.push("-RemoveSandbox");
     if (options && options.removeUserData) args.push("-RemoveUserData");
 
     let lastResult = null;

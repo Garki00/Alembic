@@ -214,7 +214,6 @@ export interface BootstrapData {
   preferences: Preferences
   terminals: TerminalInfo[]
   sandbox?: SandboxStatus
-  sandbox_config?: SandboxConfig
 }
 
 export interface SandboxStatus {
@@ -222,17 +221,8 @@ export interface SandboxStatus {
   backend: string
   platform: string
   detail: string
-  network_modes: string[]
-  allowed_domains: string[]
+  enforcement: 'full' | 'partial' | 'none' | string
   reasons: string[]
-}
-
-export interface SandboxConfig {
-  version: number
-  network: 'offline' | 'allow' | string
-  allowed_domains: string[]
-  allowed_ports: number[]
-  proxy_port: number
 }
 
 export type TranscriptViewMode = 'compact' | 'standard' | 'detailed' | 'verbose'

@@ -12,7 +12,6 @@ const STEPS = [
   { id: "prepare", label: "检查安装信息" },
   { id: "stop", label: "停止正在运行的应用" },
   { id: "shortcuts", label: "删除快捷方式" },
-  { id: "sandbox", label: "移除命令沙盒" },
   { id: "userdata", label: "删除用户数据" },
   { id: "registry", label: "移除卸载注册项" },
   { id: "cleanup", label: "安排删除安装目录" },
@@ -27,8 +26,6 @@ const el = {
   version: document.getElementById("info-version"),
   path: document.getElementById("info-path"),
   time: document.getElementById("info-time"),
-  sandbox: document.getElementById("chk-sandbox"),
-  sandboxHint: document.getElementById("sandbox-hint"),
   data: document.getElementById("chk-data"),
   confirm: document.getElementById("chk-confirm"),
   warning: document.getElementById("warning"),
@@ -142,7 +139,6 @@ async function start() {
 
   try {
     const result = await api.start({
-      removeSandbox: el.sandbox.checked,
       removeUserData: el.data.checked,
     });
     if (result && result.ok) {
@@ -191,13 +187,6 @@ async function load() {
   el.version.textContent = info.version || "—";
   el.path.textContent = info.installDir || "—";
   el.time.textContent = formatDate(info.installedAt);
-
-  const sandboxCreated = Boolean(info.sandbox && info.sandbox.created);
-  el.sandbox.checked = sandboxCreated;
-  el.sandbox.disabled = !sandboxCreated;
-  if (!sandboxCreated) {
-    el.sandboxHint.textContent = "没有检测到由本次安装创建的沙盒账户；重装或手动初始化过的账户不会被自动删除。";
-  }
 
   el.confirm.addEventListener("change", updateConfirmState);
   el.data.addEventListener("change", updateConfirmState);

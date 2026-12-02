@@ -1,6 +1,6 @@
 # Portable command runtimes
 
-ALEMBIC bundles native Windows x64 Node.js, pnpm and a full CPython distribution. Commands receive these directories first on their sanitized PATH. No runtime is downloaded when the agent executes a command. Existing command approval and the Windows sandbox remain mandatory; missing sandbox support still fails closed.
+ALEMBIC bundles native Windows x64 Node.js, pnpm and a full CPython distribution. Commands receive these directories first on their sanitized PATH. No runtime is downloaded when the agent executes a command. Command approval and the Windows write-restricted sandbox remain mandatory; missing sandbox support still fails closed.
 
 ## Build and provision
 
@@ -27,13 +27,13 @@ CPython includes pip, venv, SSL and the normal standard library. pnpm's launcher
 
 ## Execution and verification
 
-`tools/env.py` filters inherited and override environment variables before adding bundled paths. Model API credentials are not inherited. The Windows sandbox grants read/execute access to the fixed application bundle. No model-provided runtime directory is accepted.
+`tools/env.py` filters inherited and override environment variables before adding bundled paths. Model API credentials are not inherited. The Windows sandbox leaves reads unrestricted, so the fixed application bundle stays readable. No model-provided runtime directory is accepted.
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p runtimes_test.py
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p env_test.py
 ```
 
-The native smoke test empties the host PATH, runs all three executables, creates a virtual environment with pip, imports standard-library extension modules, and runs a pnpm package script that verifies its Node executable location. On other platforms or without a provisioned bundle, the native execution test is skipped explicitly. Native Windows executables are not Linux interpreters inside WSL; this bundle targets the Windows sandbox's native terminals.
+The native smoke test empties the host PATH, runs all three executables, creates a virtual environment with pip, imports standard-library extension modules, and runs a pnpm package script that verifies its Node executable location. On other platforms or without a provisioned bundle, the native execution test is skipped explicitly. Native Windows executables are not Linux interpreters inside WSL; this bundle targets the native Windows terminals.
 
-Validation on 2026-11-20 also exercised the real Windows local-user sandbox through `tools.shell` with an empty host PATH and offline network policy: Node and Python versions, creation of a workspace venv and its pip, and pnpm all completed with exit code 0. The copied PyInstaller distribution bundle passed the same empty-PATH executable/venv/pnpm script smoke test.
+Validation on 2026-11-20 also exercised the bundled runtimes through `tools.shell` with an empty host PATH: Node and Python versions, creation of a workspace venv and its pip, and pnpm all completed with exit code 0. The copied PyInstaller distribution bundle passed the same empty-PATH executable/venv/pnpm script smoke test.

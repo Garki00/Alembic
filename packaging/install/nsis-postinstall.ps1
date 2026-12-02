@@ -6,7 +6,7 @@
 .DESCRIPTION
     The NSIS installer owns the file payload and the native wizard. This script
     performs the environment-specific work that needs real Windows APIs:
-    runtime verification, command-sandbox creation, shortcuts, uninstall
+    runtime verification, shortcuts, uninstall
     registration, and the install receipt consumed by the Electron uninstaller.
 
     It is invoked by packaging/nsis/installer.nsh and is never called from the
@@ -40,8 +40,6 @@ $script:AppPathKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\
 $script:CreatedShortcuts = New-Object System.Collections.ArrayList
 $script:RegistryTouched = $false
 $script:AppPathTouched = $false
-$script:SandboxCreated = $false
-$script:SandboxPreexisting = $false
 $script:UninstallerCreated = $false
 $script:EstimatedSizeKb = 0
 
@@ -156,43 +154,6 @@ function Install-Shortcuts {
     }
 }
 
-function Install-Sandbox {
-    $setup = Join-Path $script:InstallDir "resources\install\setup-sandbox.ps1"
-    if (-not (Test-Path -LiteralPath $setup)) {
-        throw "Missing sandbox setup script: $setup"
-    }
-
-    $offline = $null -ne (Get-LocalUser -Name "AlembicSbxOffline" -ErrorAction SilentlyContinue)
-    $online = $null -ne (Get-LocalUser -Name "AlembicSbxOnline" -ErrorAction SilentlyContinue)
-    $script:SandboxPreexisting = ($offline -and $online)
-    $script:SandboxCreated = -not $script:SandboxPreexisting
-
-    $powershell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
-    $previousHome = $env:ALEMBIC_HOME
-    $env:ALEMBIC_HOME = $script:AppHome
-    try {
-        & $powershell -NoProfile -ExecutionPolicy Bypass -File $setup 2>&1 |
-            ForEach-Object { Write-Log ("[sandbox] " + [string]$_) }
-        if ($LASTEXITCODE -ne 0) {
-            throw "Sandbox setup failed with exit code $LASTEXITCODE."
-        }
-    } finally {
-        $env:ALEMBIC_HOME = $previousHome
-    }
-
-    foreach ($user in @("AlembicSbxOffline", "AlembicSbxOnline")) {
-        if ($null -eq (Get-LocalUser -Name $user -ErrorAction SilentlyContinue)) {
-            throw "Sandbox account was not created: $user"
-        }
-        if ($null -eq (Get-NetFirewallRule -DisplayName "AlembicSandbox-$user-BlockOut" -ErrorAction SilentlyContinue)) {
-            throw "Sandbox firewall rule was not created for $user."
-        }
-        if ($null -eq (Get-NetFirewallRule -DisplayName "AlembicSandbox-$user-BlockIn" -ErrorAction SilentlyContinue)) {
-            throw "Sandbox firewall rule was not created for $user."
-        }
-    }
-}
-
 function Write-UninstallRegistry {
     if (-not (Test-Path -LiteralPath $script:UninstallKey)) {
         New-Item -Path $script:UninstallKey -Force | Out-Null
@@ -255,14 +216,6 @@ function Write-Receipt {
         options = [ordered]@{
             desktop_shortcut = ($DesktopShortcut -ne 0)
             start_menu_shortcut = ($StartMenuShortcut -ne 0)
-            sandbox = $true
-            show_sandbox_users = $false
-        }
-        sandbox = [ordered]@{
-            requested = $true
-            created = [bool]$script:SandboxCreated
-            users = @("AlembicSbxOffline", "AlembicSbxOnline")
-            proxy_port = 47831
         }
         shortcuts = @($script:CreatedShortcuts)
         registry = [ordered]@{
@@ -286,20 +239,6 @@ function Invoke-Rollback {
     if ($script:AppPathTouched) {
         Remove-Item -LiteralPath $script:AppPathKey -Recurse -Force -ErrorAction SilentlyContinue
     }
-    if ($script:SandboxCreated) {
-        $setup = Join-Path $script:InstallDir "resources\install\setup-sandbox.ps1"
-        if (Test-Path -LiteralPath $setup) {
-            $powershell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
-            $previousHome = $env:ALEMBIC_HOME
-            $env:ALEMBIC_HOME = $script:AppHome
-            try {
-                & $powershell -NoProfile -ExecutionPolicy Bypass -File $setup -Uninstall 2>&1 |
-                    ForEach-Object { Write-Log ("[rollback] " + [string]$_) }
-            } finally {
-                $env:ALEMBIC_HOME = $previousHome
-            }
-        }
-    }
     if ($script:UninstallerCreated) {
         Remove-Item -LiteralPath (Join-Path $script:InstallDir $script:UninstallerName) -Force -ErrorAction SilentlyContinue
     }
@@ -313,9 +252,6 @@ try {
 
     Write-Log "Verifying bundled runtimes"
     Assert-Runtime
-
-    Write-Log "Configuring Windows command sandbox"
-    Install-Sandbox
 
     $exe = Join-Path $script:InstallDir $AppExe
     $uninstaller = Join-Path $script:InstallDir $script:UninstallerName

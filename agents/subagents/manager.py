@@ -83,7 +83,6 @@ class LaunchContext:
     activation: Any = None
     sandbox: Any = None
     sandbox_policy: Any = None
-    sandbox_config: Mapping[str, Any] = field(default_factory=dict)
     cancel_event: Any = None
     vision: Callable[[str, str], str] | None = None
     image_generator: Callable | None = None

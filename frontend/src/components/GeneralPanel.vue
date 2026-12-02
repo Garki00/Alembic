@@ -27,7 +27,6 @@ const ui = useUiStore()
 
 const preferences = computed(() => store.preferences)
 const sandbox = computed(() => store.sandbox)
-const sandboxConfig = computed(() => store.sandboxConfig)
 
 const MODES = TRANSCRIPT_MODES
 const TIMINGS = COLLAPSE_TIMINGS
@@ -141,18 +140,6 @@ async function setTerminal(event: Event): Promise<void> {
   const value = element.value as TerminalKind
   if (!(await save({ terminal: value }, '终端偏好已更新'))) {
     element.value = store.preferences.terminal
-  }
-}
-
-async function setSandboxNetwork(event: Event): Promise<void> {
-  const element = event.target as HTMLSelectElement
-  try {
-    await store.saveSandboxConfig({ network: element.value })
-    await store.refreshSandbox()
-    ui.showToast('沙盒网络策略已更新')
-  } catch (error) {
-    ui.showToast(errorMessage(error), true)
-    element.value = store.sandboxConfig?.network || 'allow'
   }
 }
 
@@ -300,7 +287,7 @@ async function setCompaction(event: Event): Promise<void> {
         <div class="general-row">
           <div class="general-text">
             <div class="general-title">运行状态</div>
-            <div class="general-desc">命令在沙盒中执行，不可用时直接拒绝</div>
+            <div class="general-desc">命令在受限令牌下执行，只允许写入工作区和任务临时目录</div>
           </div>
           <div class="general-control">
             <span class="general-hint">{{ sandbox?.ready ? '已就绪' : '不可用' }}</span>
@@ -311,18 +298,6 @@ async function setCompaction(event: Event): Promise<void> {
           </div>
         </div>
 
-        <div class="general-row">
-          <div class="general-text">
-            <div class="general-title">网络策略</div>
-            <div class="general-desc">命令可访问的网络范围</div>
-          </div>
-          <div class="general-control">
-            <select class="general-select" :value="sandboxConfig?.network || 'allow'" @change="setSandboxNetwork">
-              <option value="offline">离线</option>
-              <option value="allow">允许</option>
-            </select>
-          </div>
-        </div>
       </div>
     </div>
 

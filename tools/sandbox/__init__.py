@@ -32,7 +32,7 @@ __all__ = [
 def create_sandbox(*, config=None):
     """Build the platform backend, or return None when unavailable."""
     if os.name == "nt":
-        from tools.sandbox.windows import WindowsSandbox
+        from tools.sandbox.windows_acl import WindowsAclSandbox
 
-        return WindowsSandbox(config=config)
+        return WindowsAclSandbox()
     return None

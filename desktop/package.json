@@ -49,10 +49,6 @@
         "to": "frontend"
       },
       {
-        "from": "../scripts/setup-sandbox.ps1",
-        "to": "install/setup-sandbox.ps1"
-      },
-      {
         "from": "../packaging/install/uninstall-worker.ps1",
         "to": "install/uninstall-worker.ps1"
       },

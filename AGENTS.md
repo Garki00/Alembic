@@ -24,7 +24,7 @@
 | `frontend/` | Vue 3 + Vite + TypeScript + Pinia 界面 |
 | `desktop/` | Electron 外壳：窗口、静态前端服务器、`/api` 反代、sidecar 生命周期、卸载界面 |
 | `packaging/` | PyInstaller spec、发布编排、NSIS 脚本与安装位图、可移植运行时锁 |
-| `scripts/` | 开发启动、命令沙盒初始化/校验/隐藏、配置重置、运行时下载 |
+| `scripts/` | 开发启动、配置重置、运行时下载；旧沙盒脚本归档在 `scripts/archive/` |
 | `tests/` | `*_test.py`，全部离线 |
 | `docs/` | 扩展、运行时、打包等专题说明 |
 | `utils/` | 通用并行/缓存/性能辅助 |
@@ -44,9 +44,6 @@
 | 仅前端 | `cd frontend; npm run dev` |
 | 前端类型检查与生产构建 | `cd frontend; npm run build`（`vue-tsc --noEmit && vite build`） |
 | 后端测试 | `.\.venv\Scripts\python.exe -m unittest discover -s tests -p "*_test.py"` |
-| 命令沙盒初始化（管理员，仅一次） | `.\scripts\setup-sandbox.ps1` |
-| 沙盒校验 / 卸载 | `.\scripts\setup-sandbox.ps1 -Verify` / `-Uninstall` |
-| 沙盒账户在登录界面隐藏 / 恢复 | `.\scripts\hide-sandbox-users.ps1` / `-Show` |
 | 可移植运行时下载 / 离线校验 | `.\.venv\Scripts\python.exe scripts\provision_runtimes.py` / `--offline --verify` |
 | 重置配置（保留会话） | `.\scripts\reset-config.ps1 -DryRun` / `-Backup` / `-IncludeSessions` / `-Force` |
 | 构建 Windows 安装包 | `packaging\build-release.cmd` 或 `powershell -ExecutionPolicy Bypass -File packaging\build-release.ps1` |
@@ -61,6 +58,7 @@
 - 桌面外壳或打包脚本改动，至少执行 `packaging\build-release.ps1 -Plan`，并核对 `desktop/package.json` 的 `files` / `extraResources`、`packaging/nsis/installer.nsh`、`packaging/install/nsis-postinstall.ps1` 三处同步。不能完整构建时如实说明原因，不把未执行写成通过。
 - 配置、权限、沙盒、路径校验的改动按失败关闭处理：新增分支要有拒绝路径，不允许「出错就退回宿主机/跳过校验」。
 - 修复缺陷时在代码里用中文注释说明原因与依据；不靠增加兜底分支掩盖同步问题。
+- 含非 ASCII 内容的 PowerShell 脚本必须保存为「UTF-8 with BOM」：Windows PowerShell 5.1 会把无 BOM 文件按当前 ANSI 代码页解析，中文会破坏引号与花括号配对，报出与真实逻辑无关的语法错误。
 - 提交前检查 `git status`，确认没有把密钥、`data/`、`memory/`、`runtimes/`、`dist/` 或本机日志带进变更。
 
 ## 后端边界
@@ -87,9 +85,9 @@
 
 - 所有命令只能经 `ToolContext.sandbox.spawn(...)` 启动。`tools/shell.py` 与 `tools/processes.py` 不允许直接 `subprocess.Popen`。
 - 没有可用沙盒后端时返回 `sandbox_unavailable`，不回退到宿主机执行；POSIX 原生后端尚未实现，同样失败关闭。
-- Windows 沙盒使用两个专用标准用户、工作区 ACL 与 Job Object；`offline` 模式由按用户防火墙完全断网。
-- 沙盒账户不是管理员，凭据以 DPAPI 形式存于 `data/sandbox-users.json`，仅当前用户可读。
-- 网络默认 `allow`；`allow` 模式没有防火墙，只启动代理并向子进程注入 `HTTP_PROXY` / `HTTPS_PROXY`，命令可绕过代理直连。`offline` 才使用防火墙阻断网络。
+- Windows 后端（`tools/sandbox/windows_acl.py`）用 `WRITE_RESTRICTED` 受限令牌 + Low 完整性：restricting SIDs 含当前用户、Everyone、工作区 SID 与本次任务的临时目录 SID；工作区 ACE 与临时 ACE 只授予写与删除，根目录对 Everyone 拒绝 `FILE_DELETE_CHILD` 并标记 Low。
+- 工作区 SID 由规范化路径的 SHA-256 派生，同一工作区跨进程稳定；临时目录按 spawn 新建、结束即删除。
+- 读取与网络不受限；沙盒只约束文件写入与删除。子进程的 `TMP` / `TEMP` 指向本次任务的私有临时目录。
 - 子进程环境变量走 `tools/env.py` 白名单，模型密钥不继承；内置运行时目录排在 PATH 最前。
 - 命令策略（`tools/command_policy.py`）在审批之外：不可恢复的高危命令直接拒绝，可恢复的危险操作把原因带进审批卡片。它按文本匹配，不是 shell 解释器，也不是文件隔离边界。
 
@@ -157,7 +155,7 @@
 - 数据根目录默认 `%APPDATA%\Alembic`（Windows）/ `~/Library/Application Support/Alembic`（macOS）/ `$XDG_DATA_HOME/Alembic`（Linux），`ALEMBIC_HOME` 可覆盖。
 - 业务数据与 Electron 自身 profile 分属两个目录：`%APPDATA%\Alembic` 存配置与会话，`%LOCALAPPDATA%\Alembic` 存缓存与运行日志。
 - 首次启动把仓库里的 `data/`、`memory/` 复制到数据目录；只复制、不删除。
-- 配置文件包括 `models.json`、`tools.json`、`workspace.json`、`preferences.json`、`permissions.json`、`prompts.json`、`roles.json`、`sandbox.json`、`sandbox-users.json`、`sandbox-setup.json` 与会话目录 `memory/`；角色对话单独存放在 `memory/roles/<角色 ID>/`。
+- 配置文件包括 `models.json`、`tools.json`、`workspace.json`、`preferences.json`、`permissions.json`、`prompts.json`、`roles.json` 与会话目录 `memory/`；角色对话单独存放在 `memory/roles/<角色 ID>/`。
 - 主要环境变量：`ALEMBIC_HOME`、`DATA_DIR`、`MEMORY_DIR`、`WORKSPACE_DIR`、`SESSION_ID`、`MODEL_NAME`、`DEEPSEEK_API_KEY`、`AGENT_ENGINE`、`ALEMBIC_TOKEN`、`WEB_HOST`/`WEB_PORT`、`CORS_ORIGINS`、`APPROVAL_TIMEOUT`、`QUESTION_TIMEOUT`。完整列表与默认值见 `README.md` 与 `config/settings.py`。
 
 ## 桌面外壳与打包
@@ -171,8 +169,8 @@
 - 参数：`-Version`、`-Dev`、`-SkipFrontend`、`-SkipBackend`、`-SkipApp`、`-SkipInstaller`、`-Clean`、`-Plan`。`-Dev` 只在安装包 / exe / 安装目录 / 快捷方式 / 注册表名称后加「开发版」，页面不标注发布通道。
 - 版本与安装元数据集中在 `packaging/release.config.json`；`build-release.ps1` 以它为唯一来源，并校验 `desktop/package.json` 的 `appId`、`executableName` 与之一致。
 - 安装器是 electron-builder 的 NSIS assisted installer（`perMachine`、管理员权限），页面为标准 Modern UI2：安装位置在目录页设置，随后一页选项控制桌面 / 开始菜单快捷方式。自绘安装界面已归档在 `packaging/installer-ui/`，不参与构建。
-- `packaging/nsis/installer.nsh` 负责选项页、静默安装前的准备（停止同名进程、清理旧注册表项）以及调用 `packaging/install/nsis-postinstall.ps1`（校验运行时、创建命令沙盒、写快捷方式 / 卸载项 / `install.json`）。安装失败会回滚本次创建的快捷方式、注册表项与沙盒。
-- 卸载由 `desktop/uninstall.html` 经 `packaging/install/uninstall-worker.ps1` 提权执行，可选择删除沙盒账户与用户数据。
+- `packaging/nsis/installer.nsh` 负责选项页、静默安装前的准备（停止同名进程、清理旧注册表项）以及调用 `packaging/install/nsis-postinstall.ps1`（校验运行时、写快捷方式 / 卸载项 / `install.json`）。安装失败会回滚本次创建的快捷方式、注册表项与沙盒。
+- 卸载由 `desktop/uninstall.html` 经 `packaging/install/uninstall-worker.ps1` 提权执行，可选择删除用户数据。
 - 修改安装内容时同步：`desktop/package.json` 的 `files` / `extraResources`、`build-release.ps1` 的必需文件校验、`packaging/install/nsis-postinstall.ps1` 的运行时校验、`docs/packaging.md`。
 - 当前限制：仅 Windows x64；未签名；无自动更新；安装器与主程序默认请求管理员权限。安装与卸载流程见 [docs/packaging.md](docs/packaging.md)。
 

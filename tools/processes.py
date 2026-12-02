@@ -78,8 +78,7 @@ class ProcessRecord:
     started_monotonic: float = field(default_factory=time.monotonic)
     ended_monotonic: float | None = None
     sandboxed: bool = True
-    sandbox_backend: str = "windows-local-user"
-    network: str = "allow"
+    sandbox_backend: str = "windows-acl"
     log_threads: list[threading.Thread] = field(default_factory=list, repr=False)
 
     @property
@@ -129,7 +128,6 @@ class ProcessRecord:
             "pid": self.pid,
             "sandboxed": self.sandboxed,
             "sandbox_backend": self.sandbox_backend,
-            "network": self.network,
         }
 
 
@@ -236,7 +234,7 @@ class ProcessManager:
             raise SandboxError(
                 "sandbox_unavailable",
                 "No command sandbox is available; the background task was not started.",
-                hint="Run scripts/setup-sandbox.ps1 as administrator, then retry.",
+                hint="This platform has no supported command sandbox.",
             )
         with self._lock:
             running = sum(1 for record in self._records.values() if record.running)
@@ -291,7 +289,6 @@ class ProcessManager:
             workspace=str(workspace or cwd),
             description=description,
             notify_on_exit=bool(notify),
-            network=policy.normalized_network(),
             log_threads=log_threads,
         )
         with self._lock:
@@ -462,7 +459,7 @@ def build_process_tools(ctx: ToolContext, only: set[str] | None = None) -> list:
         if chosen == "wsl":
             return tool_error(
                 "sandbox_unsupported",
-                "WSL terminals are not supported under the Windows sandbox: WSL processes do not inherit the sandbox token.",
+                "WSL terminals are not supported under the Windows sandbox: WSL processes do not inherit the restricted token.",
                 hint="Use powershell / cmd / gitbash; use a separate Linux sandbox backend when WSL is required.",
             )
         try:

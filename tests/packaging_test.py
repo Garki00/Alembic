@@ -9,7 +9,6 @@ BOM = b"\xef\xbb\xbf"
 
 # 随安装包分发、由安装器或卸载界面调用 powershell.exe 5.1 执行的脚本。
 SHIPPED = (
-    "scripts/setup-sandbox.ps1",
     "packaging/install/uninstall-worker.ps1",
     "packaging/install/nsis-postinstall.ps1",
 )
