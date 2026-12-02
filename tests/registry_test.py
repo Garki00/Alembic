@@ -39,6 +39,7 @@ class RegistryTest(unittest.TestCase):
                 "copy_file",
                 "read_document",
                 "read_image",
+                "generate_image",
                 "apply_patch",
                 "batch_edit",
                 "fetch_url",

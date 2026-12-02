@@ -13,6 +13,7 @@ from langchain_deepseek import ChatDeepSeek
 from langchain_openai import ChatOpenAI
 
 from agents.anthropic_messages import ChatAnthropicMessages
+from agents.responses_messages import ChatResponses
 from config.store import ModelConfig
 
 #: Default base URL per provider for the OpenAI-compatible protocol.
@@ -53,12 +54,13 @@ ANTHROPIC_PROVIDERS = {"claude", "anthropic"}
 
 API_MODE_OPENAI = "openai"
 API_MODE_ANTHROPIC = "anthropic"
+API_MODE_RESPONSES = "openai-responses"
 
 
 def resolve_api_mode(provider: str, api_mode: str | None) -> str:
     """Resolve the wire protocol: explicit setting first, provider default second."""
     mode = str(api_mode or "").strip().lower()
-    if mode in {API_MODE_OPENAI, API_MODE_ANTHROPIC}:
+    if mode in {API_MODE_OPENAI, API_MODE_ANTHROPIC, API_MODE_RESPONSES}:
         return mode
     return API_MODE_ANTHROPIC if provider in ANTHROPIC_PROVIDERS else API_MODE_OPENAI
 
@@ -100,6 +102,10 @@ def create_chat_model(model_cfg: ModelConfig):
         raise RuntimeError(f"模型「{model_cfg.name}」还没有配置 API Key，请在设置里填写。")
     if not model_cfg.model:
         raise RuntimeError(f"模型「{model_cfg.name}」还没有填写模型 ID。")
+    if getattr(model_cfg, "kind", "chat") == "image":
+        raise RuntimeError(
+            f"「{model_cfg.name}」是生图模型，不能用于对话；请切换到对话模型。"
+        )
 
     provider = (model_cfg.provider or "custom").strip().lower()
     api_mode = resolve_api_mode(provider, getattr(model_cfg, "api_mode", ""))
@@ -116,6 +122,19 @@ def create_chat_model(model_cfg: ModelConfig):
             max_tokens=int(model_cfg.max_output_tokens or 8192),
         )
 
+    thinking = (model_cfg.thinking or "none").strip().lower()
+    reasoning = bool(model_cfg.supports_reasoning) and thinking in {"low", "high", "max"}
+
+    if api_mode == API_MODE_RESPONSES:
+        return ChatResponses(
+            model_name=model_cfg.model,
+            api_key=model_cfg.api_key,
+            base_url=base_url,
+            temperature=model_cfg.temperature,
+            max_tokens=int(model_cfg.max_output_tokens or 8192),
+            reasoning_effort=thinking if reasoning else "none",
+        )
+
     kwargs: dict[str, Any] = {
         "model": model_cfg.model,
         "api_key": model_cfg.api_key,
@@ -124,8 +143,7 @@ def create_chat_model(model_cfg: ModelConfig):
     }
     if model_cfg.max_output_tokens:
         kwargs["max_tokens"] = int(model_cfg.max_output_tokens)
-    thinking = (model_cfg.thinking or "none").strip().lower()
-    if model_cfg.supports_reasoning and thinking in {"low", "high", "max"}:
+    if reasoning:
         # Providers that do not support this parameter ignore or reject it; none omits it.
         kwargs["reasoning_effort"] = thinking
 

@@ -8,7 +8,8 @@ The backend is built with Python, FastAPI, and LangChain; the frontend uses Vue,
 
 ## Features
 
-- Configure multiple providers and models, including per-model context, output, and reasoning settings.
+- Configure multiple providers and models, including per-model context, output, and reasoning settings; use OpenAI Chat Completions, Anthropic Messages, or OpenAI Responses per provider.
+- Generate images from text, or edit images with workspace reference files.
 - Use native model tool calling for file operations, search, Git, commands, and background processes.
 - Delegate self-contained multi-step work to subagents with their own context and tool surface, including background completion and follow-up messages.
 - Manage custom prompts and role cards under Settings → Custom, including role avatars, key-value profile fields, and descriptions; the selected prompt replaces the identity and rules sections.
@@ -117,7 +118,7 @@ cd frontend
 npm run build
 ```
 
-See the [extension guide](docs/extensions.md), [subagents](docs/subagents.md), [portable runtimes](docs/runtimes.md), repository conventions in [AGENTS.md](AGENTS.md), and the UI design system in [DESIGN.md](DESIGN.md).
+See the [extension guide](docs/extensions.md), [subagents](docs/subagents.md), [model protocols and image generation](docs/models.md), [portable runtimes](docs/runtimes.md), repository conventions in [AGENTS.md](AGENTS.md), and the UI design system in [DESIGN.md](DESIGN.md).
 
 ## Configuration and Data
 

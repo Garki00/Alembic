@@ -167,7 +167,16 @@ def _thinking_level(value: Any) -> str:
 
 
 #: Wire protocols a provider entry can use. Empty means "provider default".
-API_MODES = ("openai", "anthropic")
+API_MODES = ("openai", "anthropic", "openai-responses")
+
+#: Model roles: ``chat`` drives conversations, ``image`` backs image generation.
+MODEL_KINDS = ("chat", "image")
+
+
+def _model_kind(value: Any) -> str:
+    """Normalize a stored model kind; unknown or missing values mean ``chat``."""
+    text = str(value or "").strip().lower()
+    return text if text in MODEL_KINDS else "chat"
 
 
 def _api_mode(value: Any) -> str:
@@ -230,6 +239,7 @@ class ProviderModel:
     id: str
     model: str
     name: str = ""
+    kind: str = "chat"
     thinking: str = "high"
     thinking_levels: list[str] = field(default_factory=lambda: list(_DEFAULT_THINKING_LEVELS))
     temperature: float = 0.0
@@ -244,6 +254,7 @@ class ProviderModel:
             "id": self.id,
             "model": self.model,
             "name": self.name,
+            "kind": self.kind,
             "thinking": self.thinking,
             "thinking_levels": list(self.thinking_levels),
             "temperature": self.temperature,
@@ -298,6 +309,7 @@ class ModelConfig:
     base_url: str = ""
     api_key: str = ""
     api_mode: str = ""
+    kind: str = "chat"
     temperature: float = 0.0
     thinking: str = "high"
     thinking_levels: list[str] = field(default_factory=lambda: list(_DEFAULT_THINKING_LEVELS))
@@ -352,10 +364,23 @@ class ModelStore:
     def active_provider_id(self) -> str:
         data = self._load()
         providers = data.get("providers", [])
+
+        def has_chat(item: dict[str, Any]) -> bool:
+            return any(
+                _model_kind(model.get("kind")) == "chat"
+                for model in item.get("models", [])
+                if isinstance(model, dict)
+            )
+
         active = data.get("active_provider_id")
-        if active and any(item.get("id") == active for item in providers):
+        selected = next((item for item in providers if item.get("id") == active), None)
+        # A provider that only holds image models cannot own the chat selection.
+        if selected is not None and has_chat(selected):
             return str(active)
-        return str(providers[0]["id"]) if providers else ""
+        chat_provider = next((item for item in providers if has_chat(item)), None)
+        if chat_provider is not None:
+            return str(chat_provider["id"])
+        return str(active or (providers[0]["id"] if providers else ""))
 
     @property
     def active_model_id(self) -> str:
@@ -367,8 +392,16 @@ class ModelStore:
         )
         models = (provider or {}).get("models", [])
         active = data.get("active_model_id")
-        if active and any(item.get("id") == active for item in models):
+        selected = next((item for item in models if item.get("id") == active), None)
+        # Image models cannot run a conversation, so activation always resolves to a chat model.
+        if selected is not None and _model_kind(selected.get("kind")) == "chat":
             return str(active)
+        chat = next(
+            (item for item in models if _model_kind(item.get("kind")) == "chat"),
+            None,
+        )
+        if chat is not None:
+            return str(chat["id"])
         return str(models[0]["id"]) if models else ""
 
     def active(self) -> ModelConfig | None:
@@ -382,6 +415,25 @@ class ModelStore:
         model = next((item for item in provider.models if item.id == model_id), None)
         if model is None:
             return None
+        return self._model_config(provider, model)
+
+    def active_image(self) -> "ModelConfig | None":
+        """Return the image model used by ``generate_image``.
+
+        Preference order: an image model under the active provider, then the
+        first image model in any provider. ``None`` means image generation is
+        not configured.
+        """
+        providers = self.providers()
+        active_id = self.active_provider_id
+        ordered = sorted(providers, key=lambda item: item.id != active_id)
+        for provider in ordered:
+            model = next((item for item in provider.models if item.kind == "image"), None)
+            if model is not None:
+                return self._model_config(provider, model)
+        return None
+
+    def _model_config(self, provider: ProviderConfig, model: ProviderModel) -> ModelConfig:
         limits = default_model_limits(provider.provider, model.model)
         return ModelConfig(
             id=model.id,
@@ -393,6 +445,7 @@ class ModelStore:
             base_url=provider.base_url,
             api_key=provider.api_key,
             api_mode=provider.api_mode,
+            kind=model.kind,
             temperature=model.temperature,
             thinking=model.thinking,
             thinking_levels=list(model.thinking_levels),
@@ -404,9 +457,13 @@ class ModelStore:
         )
 
     def needs_setup(self) -> bool:
-        """Whether no usable provider exists yet (key + Base URL + at least one model)."""
+        """Whether no usable provider exists yet (key + Base URL + at least one chat model)."""
         for provider in self.providers():
-            if provider.api_key.strip() and provider.base_url.strip() and provider.models:
+            if (
+                provider.api_key.strip()
+                and provider.base_url.strip()
+                and any(model.kind == "chat" for model in provider.models)
+            ):
                 return False
         return True
 
@@ -683,6 +740,7 @@ class ModelStore:
                     "id": model_id,
                     "model": model,
                     "name": str(item.get("name") or previous.get("name") or "").strip(),
+                    "kind": _model_kind(item.get("kind", previous.get("kind"))),
                     "thinking": current,
                     "thinking_levels": levels,
                     "temperature": float(
@@ -711,14 +769,25 @@ class ModelStore:
             None,
         )
         if provider is None or not provider.get("models"):
-            provider = next((item for item in providers if item.get("models")), None)
+            provider = next(
+                (
+                    item
+                    for item in providers
+                    if any(
+                        _model_kind(model.get("kind")) == "chat"
+                        for model in item.get("models", [])
+                    )
+                ),
+                None,
+            ) or next((item for item in providers if item.get("models")), None)
             data["active_provider_id"] = provider["id"] if provider else ""
         if provider is None:
             data["active_model_id"] = ""
             return
         models = provider.get("models", [])
-        if not any(item.get("id") == data.get("active_model_id") for item in models):
-            data["active_model_id"] = models[0]["id"]
+        chat_models = [item for item in models if _model_kind(item.get("kind")) == "chat"]
+        if not any(item.get("id") == data.get("active_model_id") for item in chat_models):
+            data["active_model_id"] = (chat_models or models)[0]["id"]
 
     @staticmethod
     def _parse_provider(item: dict[str, Any]) -> ProviderConfig:
@@ -740,6 +809,7 @@ class ModelStore:
                     id=str(row.get("id") or model),
                     model=model,
                     name=str(row.get("name") or ""),
+                    kind=_model_kind(row.get("kind")),
                     thinking=current,
                     thinking_levels=levels,
                     temperature=float(row.get("temperature") or 0),

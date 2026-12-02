@@ -12,6 +12,7 @@ from langchain.agents import create_agent
 from agents.agent import build_middleware
 from agents.approval import ApprovalGate
 from agents.compaction import PrefixSummarizer
+from agents.image_client import image_generator_for
 from agents.react import ReActAgent
 from agents.subagents.manager import LaunchContext, SubagentManager
 from config.settings import settings
@@ -53,6 +54,7 @@ def tool_context(
     process_manager=None,
     emit=None,
     vision=None,
+    image_generator=None,
     terminal: str = "powershell",
     activation: ToolActivation | None = None,
     enabled_names: frozenset[str] = frozenset(),
@@ -73,6 +75,7 @@ def tool_context(
         process_manager=process_manager,
         emit=emit,
         vision=vision,
+        image_generator=image_generator,
         terminal=terminal,
         activation=activation,
         enabled_tool_names=enabled_names,
@@ -104,6 +107,7 @@ def build_runtime(
     subagents: SubagentManager | None = None,
     workspace_id: str = "",
     subagent_models: Mapping[str, str] | None = None,
+    image_model: ModelConfig | None = None,
     custom_prompt: str = "",
     role_prompt: str = "",
 ):
@@ -153,6 +157,7 @@ def build_runtime(
         process_manager=process_manager,
         emit=emit,
         vision=vision_from_model(model) if model_cfg.supports_images else None,
+        image_generator=image_generator_for(image_model),
         terminal=terminal,
         activation=active,
         enabled_names=enabled_names,
@@ -188,6 +193,7 @@ def build_runtime(
                 sandbox_config=dict(cfg),
                 cancel_event=cancel_event,
                 vision=ctx.vision,
+                image_generator=ctx.image_generator,
                 todo_store=todo_store,
                 process_manager=process_manager,
             )

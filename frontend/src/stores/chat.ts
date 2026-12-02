@@ -327,6 +327,15 @@ export function mapHistory(items: HistoryMessage[]): ChatTurn[] {
         name: message.tool_name || '工具',
         content,
       })
+      const generated = /^Image generated: (\S+)/.exec(content)
+      if (generated) {
+        assistant.images.push({
+          id: `history-${generated[1]}-${assistant.images.length}`,
+          path: generated[1],
+          prompt: '',
+          status: 'done',
+        })
+      }
       const event = findOpenToolEvent(
         assistant.workEvents,
         message.tool_call_id,
@@ -1037,6 +1046,48 @@ export const useChatStore = defineStore('chat', {
                   })
                 }
                 this.bump()
+                break
+              }
+              case 'image_started': {
+                const id = String(data.id || newId('image'))
+                if (!assistant.images.some((item) => item.id === id)) {
+                  assistant.images.push({
+                    id,
+                    path: '',
+                    prompt: String(data.prompt || ''),
+                    status: 'pending',
+                  })
+                  this.bump()
+                }
+                break
+              }
+              case 'image': {
+                const id = String(data.id || '')
+                const path = String(data.path || '')
+                if (!path) break
+                const existing = id
+                  ? assistant.images.find((item) => item.id === id)
+                  : undefined
+                if (existing) {
+                  existing.path = path
+                  existing.status = 'done'
+                } else {
+                  assistant.images.push({
+                    id: id || newId('image'),
+                    path,
+                    prompt: String(data.prompt || ''),
+                    status: 'done',
+                  })
+                }
+                this.bump()
+                break
+              }
+              case 'image_failed': {
+                const id = String(data.id || '')
+                if (id) {
+                  assistant.images = assistant.images.filter((item) => item.id !== id)
+                  this.bump()
+                }
                 break
               }
               case 'subagent_started': {

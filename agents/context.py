@@ -68,6 +68,39 @@ _SESSION_ID_UNSAFE = re.compile(r"[^0-9A-Za-z_.\-]+")
 #: 压缩检查点的固定前缀；用它识别摘要消息（旧会话里的旧标记也仍能识别）
 SUMMARY_PREFIX = COMPACTION_PREAMBLE
 
+
+def with_image_blocks(
+    history: Sequence[BaseMessage],
+    blocks: Sequence[dict[str, Any]] | None,
+) -> list[BaseMessage]:
+    """Return a model-only copy of ``history`` with image parts on the latest user turn.
+
+    The stored message stays plain text so persistence, display text, and
+    compaction stay unchanged; only the request that follows the upload carries
+    the image bytes. Later turns can call ``read_image`` when they need the image
+    again.
+    """
+    if not blocks:
+        return list(history)
+    messages = list(history)
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if not isinstance(message, HumanMessage):
+            continue
+        kwargs = dict(getattr(message, "additional_kwargs", {}) or {})
+        if kwargs.get("alembic_internal"):
+            continue
+        text = message_text(message)
+        content: list[dict[str, Any]] = [{"type": "text", "text": text}]
+        content.extend(dict(block) for block in blocks)
+        messages[index] = HumanMessage(
+            content=content,
+            additional_kwargs=kwargs,
+            id=getattr(message, "id", None),
+        )
+        break
+    return messages
+
 #: 仅用于没有前缀回放能力的旧摘要器（例如测试替身或外部脚本）
 _SUMMARY_PROMPT = """Summarize this conversation for continuation.
 Keep only: user goals, confirmed facts and decisions, changed files, verification
@@ -842,7 +875,12 @@ class ChatSession:
         return source[-limit:] if limit > 0 else list(source)
 
     # ---- 主流程 ----
-    def ask(self, question: str) -> TurnResult:
+    def ask(
+        self,
+        question: str,
+        *,
+        images: Sequence[dict[str, Any]] | None = None,
+    ) -> TurnResult:
         """Send one question and return the reply plus the messages added this turn."""
         compacted = self._begin_turn(question)
         history = list(self.messages)
@@ -850,7 +888,7 @@ class ChatSession:
         retried = False
         while True:
             try:
-                messages = self._invoke(history)
+                messages = self._invoke(history, images)
                 break
             except BaseException as exc:
                 # 提供方确认溢出：压缩头部后重发一次（非流式路径同样适用）
@@ -871,7 +909,13 @@ class ChatSession:
                 raise
         return self._finish_turn(history, messages or history, compacted)
 
-    def ask_stream(self, question: str, *, internal: bool = False):
+    def ask_stream(
+        self,
+        question: str,
+        *,
+        internal: bool = False,
+        images: Sequence[dict[str, Any]] | None = None,
+    ):
         """Stream one question, yielding events in order:
 
         - ``("compacted", None)``: the context was compacted before this turn started;
@@ -898,7 +942,7 @@ class ChatSession:
             history = list(self.messages)
             state: dict[str, Any] = {"emitted": False, "messages": None}
             try:
-                yield from self._stream_attempt(history, state)
+                yield from self._stream_attempt(history, state, images)
                 break
             except BaseException as exc:
                 recovered = (
@@ -919,8 +963,14 @@ class ChatSession:
         result = self._finish_turn(history, state["messages"] or history, compacted)
         yield ("done", result)
 
-    def _stream_attempt(self, history: list[BaseMessage], state: dict[str, Any]):
+    def _stream_attempt(
+        self,
+        history: list[BaseMessage],
+        state: dict[str, Any],
+        images: Sequence[dict[str, Any]] | None = None,
+    ):
         """Consume one streamed attempt, recording emitted output in ``state``."""
+        model_history = with_image_blocks(history, images)
         emitted_tools: set[str] = set()
         emitted_results: set[str] = set()
         emitted_thoughts: set[str] = set()
@@ -937,11 +987,11 @@ class ChatSession:
         messages: list[BaseMessage] | None = None
         stream = getattr(self.agent, "stream", None)
         if stream is None:  # 不支持流式的 Agent（例如测试替身）
-            messages = self._invoke(history)
+            messages = self._invoke(history, images)
             state["messages"] = messages
             return
         for mode, payload in stream(
-            {"messages": history}, stream_mode=["messages", "values"]
+            {"messages": model_history}, stream_mode=["messages", "values"]
         ):
             if mode == "thought":
                 if payload:
@@ -1148,8 +1198,12 @@ class ChatSession:
         self.display_messages.append(message)
         return self._maybe_compact()
 
-    def _invoke(self, history: list[BaseMessage]) -> list[BaseMessage]:
-        result = self.agent.invoke({"messages": history})
+    def _invoke(
+        self,
+        history: list[BaseMessage],
+        images: Sequence[dict[str, Any]] | None = None,
+    ) -> list[BaseMessage]:
+        result = self.agent.invoke({"messages": with_image_blocks(history, images)})
         messages = list(result.get("messages", [])) if isinstance(result, dict) else []
         return messages or history
 

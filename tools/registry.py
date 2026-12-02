@@ -59,6 +59,7 @@ from tools.fetch import TOOL_ENTRIES as _FETCH_ENTRIES  # noqa: E402
 from tools.files import TOOL_ENTRIES as _FILE_ENTRIES  # noqa: E402
 from tools.git import TOOL_ENTRIES as _GIT_ENTRIES  # noqa: E402
 from tools.images import TOOL_ENTRIES as _IMAGE_ENTRIES  # noqa: E402
+from tools.imagegen import TOOL_ENTRIES as _IMAGE_GEN_ENTRIES  # noqa: E402
 from tools.mock import TOOL_ENTRIES as _MOCK_ENTRIES  # noqa: E402
 from tools.patch import TOOL_ENTRIES as _PATCH_ENTRIES  # noqa: E402
 from tools.processes import TOOL_ENTRIES as _PROCESS_ENTRIES  # noqa: E402
@@ -75,6 +76,7 @@ _MODULE_ENTRIES: tuple[tuple[ToolSpec, ...], ...] = (
     _FILE_ENTRIES,
     _DOCUMENT_ENTRIES,
     _IMAGE_ENTRIES,
+    _IMAGE_GEN_ENTRIES,
     _PATCH_ENTRIES,
     _ATOMIC_EDIT_ENTRIES,
     _FETCH_ENTRIES,

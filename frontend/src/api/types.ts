@@ -17,10 +17,14 @@ export type ModelProvider =
 
 export type ThinkingLevel = 'none' | 'low' | 'high' | 'max'
 
+/** `chat` drives conversations; `image` backs image generation. */
+export type ModelKind = 'chat' | 'image'
+
 export interface ProviderModelInfo {
   id: string
   model: string
   name: string
+  kind: ModelKind
   thinking: ThinkingLevel
   thinking_levels: ThinkingLevel[]
   temperature: number
@@ -35,7 +39,7 @@ export interface ProviderInfo {
   provider: ModelProvider | string
   name: string
   base_url: string
-  /** `openai` | `anthropic` | "" for the provider's default protocol. */
+  /** `openai` | `anthropic` | `openai-responses` | "" for the provider's default protocol. */
   api_mode: string
   api_key_set: boolean
   api_key_hint: string
@@ -47,6 +51,7 @@ export interface ProviderModelPayload {
   id?: string | null
   model: string
   name?: string
+  kind?: ModelKind
   thinking: ThinkingLevel
   thinking_levels: ThinkingLevel[]
   temperature?: number
@@ -74,6 +79,7 @@ export interface ActiveModelInfo {
   provider_id: string
   provider_name: string
   model: string
+  kind: ModelKind
   base_url: string
   temperature: number
   thinking: ThinkingLevel

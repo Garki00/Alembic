@@ -86,6 +86,7 @@ class LaunchContext:
     sandbox_config: Mapping[str, Any] = field(default_factory=dict)
     cancel_event: Any = None
     vision: Callable[[str, str], str] | None = None
+    image_generator: Callable | None = None
     todo_store: Any = None
     process_manager: Any = None
 
@@ -794,6 +795,7 @@ class SubagentManager:
             sandbox=ctx.sandbox,
             sandbox_policy=ctx.sandbox_policy,
             vision=child_vision,
+            image_generator=ctx.image_generator,
             subagents=None,
         )
         tools = build_child_tools(

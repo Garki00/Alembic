@@ -89,6 +89,14 @@ export interface UserAttachment {
   kind: string
 }
 
+/** One image produced by `generate_image` during the current turn. */
+export interface GeneratedImage {
+  id: string
+  path: string
+  prompt: string
+  status: 'pending' | 'done'
+}
+
 export interface UserTurn {
   kind: 'user'
   id: string
@@ -105,6 +113,7 @@ export interface AssistantTurn {
   workEvents: WorkEvent[]
   toolCalls: ToolCallView[]
   toolResults: ToolResultView[]
+  images: GeneratedImage[]
   approvals: ChatApproval[]
   questions: ChatQuestion[]
   subagents: SubagentView[]
@@ -145,6 +154,7 @@ export function createAssistantTurn(): AssistantTurn {
     workEvents: [],
     toolCalls: [],
     toolResults: [],
+    images: [],
     approvals: [],
     questions: [],
     subagents: [],

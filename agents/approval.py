@@ -207,6 +207,15 @@ def describe_call(tool: str, args: Mapping) -> tuple[str, str, str]:
         target = "、".join(names) if names else "补丁"
         return target, f"应用补丁：{len(names) or '?'} 个文件", _clip(patch)
 
+    if tool == "generate_image":
+        prompt = str(args.get("prompt") or "").strip()
+        raw_refs = args.get("reference_images") or []
+        refs = [str(item) for item in raw_refs] if isinstance(raw_refs, list) else []
+        target = "、".join(refs) if refs else "文生图"
+        summary = f"生成图片：{_clip(prompt, 60)}" if prompt else "生成图片"
+        preview = prompt + (f"\n参考图：{target}" if refs else "")
+        return target, summary, _clip(preview)
+
     if tool == "download_file":
         url = str(args.get("url") or "")
         path = str(args.get("path") or "(自动命名)")
@@ -365,6 +374,13 @@ class ApprovalPolicy:
         """
         target, _, _ = describe_call(tool, args)
         prefix = _KEY_PREFIX.get(tool, tool)
+        if tool == "generate_image":
+            # Image calls cost money per prompt; a grant for one prompt must not
+            # auto-approve every later prompt that happens to share references.
+            prompt = str(args.get("prompt") or "")
+            raw_refs = args.get("reference_images") or []
+            refs = ",".join(str(item) for item in raw_refs) if isinstance(raw_refs, list) else ""
+            return f"{prefix}:{prompt}:{refs}"
         return f"{prefix}:{target}"
 
     def is_allowed(self, tool: str, args: Mapping) -> bool:

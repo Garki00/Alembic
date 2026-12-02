@@ -77,6 +77,10 @@
 - 系统提示词由 `prompts/sections/` 的分段构建，`prompts/builder.py` 按「稳定 → 动态」排序后拼成一条 system 消息；用户选中的提示词（`data/prompts.json`）替换身份与规则两段，前缀、界面约定、工具指导与运行时公告仍然生效。工具描述不写进系统提示词，随请求的 `tools` 字段下发。
 - 会话历史写 `memory/<session>.json`；压缩只替换模型上下文，`display_messages` 保留用户可见原文。不新增第二条写入路径。
 - 供应商与模型以「供应商 + 模型列表」为单位；密钥字段永不回显（`value=""` + `value_set` + `hint`），空值表示保持原值，清空走 `clear`。
+- 上游协议由 `api_mode` 决定：`openai`（chat completions）、`anthropic`（Messages）、`openai-responses`（Responses）。新增协议必须同时更新 `config.store.API_MODES`、`agents/model_factory.py`、供应商编辑器的模式选项与对应测试。
+- 模型 `kind` 只有 `chat` 与 `image`：生图模型不参与对话选择，也不会被激活；`ModelStore.active_image()` 按当前供应商优先、其次全局的顺序取生图模型。
+- `generate_image` 的工具声明、参考图校验和事件都在 `tools/imagegen.py`：参考图最多 4 张、单张 8 MB、必须位于工作区，结果写入 `.alembic/generated/`，事件为 `image_started` / `image` / `image_failed`。
+- 带图片的用户消息只在本轮模型请求中注入图片内容块，持久化历史仍保存纯文本；需要图片时由 `read_image` 重新读取，不要把 base64 写进会话文件。
 - 扩展：原生插件与 MCP 属于受信宿主代码，默认禁用；`allowed-tools` 不授予权限。发现阶段不导入插件代码。
 
 ## 命令执行与沙盒
@@ -144,6 +148,7 @@
 - 角色会话只调用 `/api/roles/{id}/sessions*` 与 `/api/role-chat`，不要复用工作区会话接口或把角色会话混入 workspace store。
 - 会话切换时递增内部流版本，旧流回调不得污染新会话；流式渲染用 `requestAnimationFrame` 合并高频 `delta`。
 - 悬停说明使用原生 `title`，由 `GlobalTooltip` 统一接管为 `.ui-tooltip`；不新增组件级 tooltip。
+- 图标按钮用固定 `viewBox` 的 SVG 或 `line-height: 0` 实现几何居中；不要用 `×`、`⌃` 这类文本符号直接居中——字体上下留白会让图案视觉上偏下，关闭、折叠、箭头类按钮统一按此处理。
 - 浮层菜单用 `FloatingMenu`（挂 body），删除确认用 `ConfirmDialog`（两次点击），不在列表 DOM 内自建浮层。
 - 所有 UI 改动先读 `DESIGN.md`；颜色、字号、圆角、阴影只用既有 token 与组件，不新造视觉规则。
 
@@ -177,6 +182,7 @@
 - `AGENTS.md`：本文件，仓库级约定与命令入口。
 - `DESIGN.md`：界面设计系统；改 UI 前阅读。
 - `docs/packaging.md`：安装包结构、构建、安装/卸载与故障排查。
+- `docs/models.md`：上游协议（含 Responses）、模型类型、生图工具与图片事件。
 - `docs/subagents.md`：子代理类型、运行语义、事件与接口。
 - `docs/extensions.md`：插件、MCP 与 Skills；`docs/runtimes.md`：内置运行时版本与校验。
 - 接口、工具或安装步骤变化时同步对应文档；工具清单以各模块的 `TOOL_ENTRIES` 为准，由 `tools/registry.py` 汇总，不在多处维护副本。

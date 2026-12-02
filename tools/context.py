@@ -93,6 +93,9 @@ class ToolContext:
     #: runtime with the current model; when ``None``, ``read_image`` returns
     #: ``vision_unavailable``.
     vision: Callable[[str, str], str] | None = None
+    #: Image generation channel: ``(prompt, references, size) -> (bytes, mime)``.
+    #: Injected from the configured image model; ``None`` disables ``generate_image``.
+    image_generator: Callable[..., tuple[bytes, str]] | None = None
     #: Subagent service for this turn. ``None`` disables delegation, which is how
     #: child agents and unsupported entry points stay single-level.
     subagents: Any = None

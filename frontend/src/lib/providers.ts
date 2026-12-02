@@ -11,7 +11,7 @@
  *   The cache policy itself is resolved from the model id on the backend.
  */
 
-export type ApiMode = 'openai' | 'anthropic'
+export type ApiMode = 'openai' | 'anthropic' | 'openai-responses'
 
 export interface ProviderTemplate {
   id: string

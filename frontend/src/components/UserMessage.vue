@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { copyText } from '../lib/clipboard'
 import { formatStamp } from '../lib/time'
 import type { UserAttachment } from '../types/chat'
+import MessageAttachments from './MessageAttachments.vue'
 
 const props = defineProps<{
   content: string
@@ -26,13 +27,9 @@ async function copyMessage(): Promise<void> {
 
 <template>
   <div class="message user">
+    <MessageAttachments v-if="attachments?.length" :attachments="attachments" />
     <div class="bubble">
       <div v-if="content" class="bubble-text">{{ content }}</div>
-      <div v-if="attachments?.length" class="message-attachments">
-        <span v-for="file in attachments" :key="file.path" class="message-attachment">
-          {{ file.name }}
-        </span>
-      </div>
     </div>
 
     <div class="user-meta">

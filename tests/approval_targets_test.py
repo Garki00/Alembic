@@ -52,6 +52,7 @@ class ApprovalTargetTest(unittest.TestCase):
             "apply_patch",
             "batch_edit",
             "download_file",
+            "generate_image",
             "git_commit",
         ):
             args = {"command": "echo x"} if name in {"start_process", "stop_process"} else {}

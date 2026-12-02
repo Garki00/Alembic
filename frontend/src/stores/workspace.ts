@@ -73,10 +73,12 @@ export const useWorkspaceStore = defineStore('workspace', {
       return state.activeModel
     },
 
-    /** 是否有真正可用的供应商（有密钥、有 Base URL、至少一个模型）。 */
+    /** 是否有真正可用的供应商（有密钥、有 Base URL、至少一个对话模型）。 */
     hasProvider(state): boolean {
       return state.providers.some(
-        (provider) => provider.api_key_set && Boolean(provider.base_url) && provider.models.length > 0,
+        (provider) => provider.api_key_set
+          && Boolean(provider.base_url)
+          && provider.models.some((model) => (model.kind || 'chat') === 'chat'),
       )
     },
 

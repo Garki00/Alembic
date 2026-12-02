@@ -19,7 +19,7 @@ the tool likewise returns a readable error instead of raising.
 from __future__ import annotations
 
 import base64
-from typing import Callable
+from typing import Callable, Sequence
 
 from langchain.tools import tool
 
@@ -88,6 +88,46 @@ def _human_size(size: int) -> str:
     if size < 1024 * 1024:
         return f"{size / 1024:.1f} KB"
     return f"{size / 1024 / 1024:.1f} MB"
+
+
+def image_content_blocks(
+    workspace,
+    paths: Sequence[str],
+    *,
+    max_images: int = 4,
+    max_bytes: int = _MAX_IMAGE_BYTES,
+) -> list[dict]:
+    """Build OpenAI-style image content blocks for files inside ``workspace``.
+
+    Invalid, oversized, or unreadable files are skipped: the attachment block in
+    the message text still lists them, so the model can report the problem instead
+    of failing the whole turn.
+    """
+    from tools.paths import WorkspacePathError, resolve_in_workspace
+
+    blocks: list[dict] = []
+    for raw in list(paths)[:max_images]:
+        try:
+            target = resolve_in_workspace(workspace, raw)
+        except WorkspacePathError:
+            continue
+        mime = _IMAGE_SUFFIXES.get(target.suffix.lower())
+        if mime is None or not target.is_file():
+            continue
+        try:
+            if target.stat().st_size > max_bytes:
+                continue
+            data = target.read_bytes()
+        except OSError:
+            continue
+        encoded = base64.b64encode(data).decode("ascii")
+        blocks.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:{mime};base64,{encoded}"},
+            }
+        )
+    return blocks
 
 
 def build_image_tools(ctx: ToolContext) -> list:

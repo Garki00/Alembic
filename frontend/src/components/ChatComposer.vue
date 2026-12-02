@@ -8,7 +8,7 @@ import type {
   ProviderModelInfo,
   ThinkingLevel,
 } from '../api/types'
-import { apiUrl, authHeaders, errorMessage } from '../api/client'
+import { api, apiUrl, authHeaders, errorMessage } from '../api/client'
 import { providerName } from '../lib/providers'
 import { PERMISSION_MODES } from '../lib/preferences'
 import {
@@ -21,6 +21,7 @@ import { useUiStore } from '../stores/ui'
 import { useWorkspaceStore } from '../stores/workspace'
 import ApprovalCard from './ApprovalCard.vue'
 import FloatingMenu from './FloatingMenu.vue'
+import ImageLightbox from './ImageLightbox.vue'
 import ProviderIcon from './ProviderIcon.vue'
 import QuestionCard from './QuestionCard.vue'
 
@@ -41,6 +42,11 @@ const toolsOpen = ref(false)
 const toolsMenu = ref<HTMLElement | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
 const attachments = ref<AttachmentInfo[]>([])
+const attachmentPreviews = ref<Record<string, string>>({})
+const previewFailed = ref<Record<string, boolean>>({})
+const previewOpen = ref(false)
+const previewSrc = ref('')
+const previewName = ref('')
 const uploading = ref(false)
 const compacting = ref(false)
 const cacheOpen = ref(false)
@@ -59,7 +65,19 @@ const menuProvider = computed(
   () => workspace.providers.find((item) => item.id === menuProviderId.value)
     ?? workspace.activeProvider,
 )
-const menuModels = computed(() => menuProvider.value?.models ?? [])
+const menuModels = computed(
+  () => (menuProvider.value?.models ?? []).filter((model) => (model.kind || 'chat') === 'chat'),
+)
+const imageAttachments = computed(() =>
+  attachments.value
+    .map((file, index) => ({ file, index }))
+    .filter(({ file }) => file.kind === 'image'),
+)
+const fileAttachments = computed(() =>
+  attachments.value
+    .map((file, index) => ({ file, index }))
+    .filter(({ file }) => file.kind !== 'image'),
+)
 const canSend = computed(
   () => !chat.busy
     && Boolean(draft.value.trim() || attachments.value.length)
@@ -150,7 +168,8 @@ function send(): void {
   }
   const files = [...attachments.value]
   draft.value = ''
-  attachments.value = []
+  previewOpen.value = false
+  clearAttachments()
   toolsOpen.value = false
   modeOpen.value = false
   void nextTick(() => resize())
@@ -194,8 +213,49 @@ function chooseFile(): void {
   fileInput.value?.click()
 }
 
+function markPreviewFailed(path: string): void {
+  previewFailed.value[path] = true
+}
+
+function releaseAttachmentPreviews(): void {
+  for (const url of Object.values(attachmentPreviews.value)) URL.revokeObjectURL(url)
+  attachmentPreviews.value = {}
+  previewFailed.value = {}
+}
+
+function clearAttachments(): void {
+  releaseAttachmentPreviews()
+  attachments.value = []
+}
+
 function removeAttachment(index: number): void {
-  attachments.value.splice(index, 1)
+  const [removed] = attachments.value.splice(index, 1)
+  if (removed) {
+    const url = attachmentPreviews.value[removed.path]
+    if (url) {
+      URL.revokeObjectURL(url)
+      delete attachmentPreviews.value[removed.path]
+    }
+  }
+}
+
+async function previewAttachment(file: AttachmentInfo): Promise<void> {
+  let src = attachmentPreviews.value[file.path] || ''
+  if (!src) {
+    try {
+      const data = await api<{ content: string }>(
+        `/api/workspace/file?path=${encodeURIComponent(file.path)}`,
+      )
+      src = data.content
+      attachmentPreviews.value[file.path] = src
+    } catch (error) {
+      ui.showToast(errorMessage(error), true)
+      return
+    }
+  }
+  previewSrc.value = src
+  previewName.value = file.name
+  previewOpen.value = true
 }
 
 async function ensureSession(): Promise<string | null> {
@@ -246,6 +306,9 @@ async function uploadFile(file: File): Promise<void> {
     }
     const data = await response.json() as AttachmentInfo
     attachments.value.push(data)
+    if (data.kind === 'image') {
+      attachmentPreviews.value[data.path] = URL.createObjectURL(file)
+    }
   } catch (error) {
     ui.showToast(errorMessage(error), true)
   } finally {
@@ -400,7 +463,8 @@ watch(
 watch(
   () => chat.sessionId,
   () => {
-    attachments.value = []
+    previewOpen.value = false
+    clearAttachments()
     toolsOpen.value = false
     modeOpen.value = false
     chat.restorePermissionMode(workspace.preferences.permission_mode)
@@ -485,6 +549,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', syncComposerLayout)
   composerObserver?.disconnect()
   document.documentElement.style.removeProperty('--composer-height')
+  releaseAttachmentPreviews()
   if (noModelTimer !== undefined) window.clearTimeout(noModelTimer)
 })
 </script>
@@ -539,20 +604,77 @@ onBeforeUnmount(() => {
         </button>
       </div>
     </div>
-    <div v-if="attachments.length && !ui.roleMode" class="composer-attachments">
-      <span v-for="(file, index) in attachments" :key="file.path" class="composer-attachment">
-        <span class="composer-attachment-name">{{ file.name }}</span>
-        <button
-          type="button"
-          class="composer-attachment-remove"
-          :aria-label="`移除 ${file.name}`"
-          @click="removeAttachment(index)"
-        >
-          ×
-        </button>
-      </span>
-    </div>
     <div class="composer-shell" ref="shellEl">
+      <div v-if="attachments.length && !ui.roleMode" class="composer-attachments">
+        <div v-if="imageAttachments.length" class="composer-attachment-row">
+          <span
+            v-for="item in imageAttachments"
+            :key="item.file.path"
+            class="composer-attachment composer-attachment-image"
+            :title="item.file.name"
+            role="button"
+            tabindex="0"
+            @click="previewAttachment(item.file)"
+            @keydown.enter.prevent="previewAttachment(item.file)"
+          >
+            <img
+              v-if="attachmentPreviews[item.file.path] && !previewFailed[item.file.path]"
+              class="composer-attachment-thumb"
+              :src="attachmentPreviews[item.file.path]"
+              alt=""
+              @error="markPreviewFailed(item.file.path)"
+            />
+            <svg v-else class="composer-attachment-icon" viewBox="0 0 16 16" aria-hidden="true">
+              <path
+                d="M4 1.75h4.5L12 5.25v9H4z"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.2"
+                stroke-linejoin="round"
+              />
+              <path d="M8.5 1.75v3.5H12" fill="none" stroke="currentColor" stroke-width="1.2" />
+            </svg>
+            <span class="composer-attachment-name">{{ item.file.name }}</span>
+            <button
+              type="button"
+              class="composer-attachment-remove"
+              :aria-label="`移除 ${item.file.name}`"
+              @click.stop="removeAttachment(item.index)"
+              @dblclick.stop
+            >
+              ×
+            </button>
+          </span>
+        </div>
+        <div v-if="fileAttachments.length" class="composer-attachment-row">
+          <span
+            v-for="item in fileAttachments"
+            :key="item.file.path"
+            class="composer-attachment composer-attachment-file"
+            :title="item.file.name"
+          >
+            <svg class="composer-attachment-icon" viewBox="0 0 16 16" aria-hidden="true">
+              <path
+                d="M4 1.75h4.5L12 5.25v9H4z"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.2"
+                stroke-linejoin="round"
+              />
+              <path d="M8.5 1.75v3.5H12" fill="none" stroke="currentColor" stroke-width="1.2" />
+            </svg>
+            <span class="composer-attachment-name">{{ item.file.name }}</span>
+            <button
+              type="button"
+              class="composer-attachment-remove"
+              :aria-label="`移除 ${item.file.name}`"
+              @click.stop="removeAttachment(item.index)"
+            >
+              ×
+            </button>
+          </span>
+        </div>
+      </div>
       <textarea
         id="input"
         ref="textarea"
@@ -846,5 +968,11 @@ onBeforeUnmount(() => {
       </div>
       </div>
     </div>
+    <ImageLightbox
+      v-if="previewOpen && previewSrc"
+      :src="previewSrc"
+      :name="previewName"
+      @close="previewOpen = false"
+    />
   </form>
 </template>

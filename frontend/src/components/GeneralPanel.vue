@@ -63,6 +63,7 @@ const subagentModelOptions = computed(() => {
   const options: Array<{ value: string; label: string }> = []
   for (const provider of store.providers) {
     for (const model of provider.models) {
+      if ((model.kind || 'chat') !== 'chat') continue
       options.push({
         value: `${provider.id}/${model.id}`,
         label: `${provider.name} · ${model.name || model.model}`,

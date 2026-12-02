@@ -7,6 +7,7 @@ import { useInspectorStore } from '../stores/inspector'
 import type { AssistantTurn, ChatApproval, ChatQuestion } from '../types/chat'
 import { useWorkspaceStore } from '../stores/workspace'
 import CodeWorkView from './CodeWorkView.vue'
+import GeneratedImageCard from './GeneratedImageCard.vue'
 import SunIcon from './SunIcon.vue'
 import TurnSummary from './TurnSummary.vue'
 import WorkSteps from './WorkSteps.vue'
@@ -143,6 +144,14 @@ function openFileLink(event: MouseEvent): void {
       </div>
 
       <CodeWorkView v-if="workspace.preferences.developer_tools" :turn="turn" />
+
+      <div v-if="turn.images.length" class="generated-images">
+        <GeneratedImageCard
+          v-for="image in turn.images"
+          :key="image.id"
+          :image="image"
+        />
+      </div>
 
       <div class="prose" v-html="html" @click="openFileLink"></div>
       <TurnSummary :turn="turn" />

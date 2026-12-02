@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 import type {
+  ModelKind,
   ProviderInfo,
   ProviderModelInfo,
   ProviderModelPayload,
@@ -26,6 +27,7 @@ interface ModelRow {
   id: string
   model: string
   name: string
+  kind: ModelKind
   thinking: ThinkingLevel
   thinking_levels: ThinkingLevel[]
   temperature: number
@@ -93,6 +95,7 @@ function emptyModel(): ModelRow {
     id: '',
     model: '',
     name: '',
+    kind: 'chat',
     thinking: 'high',
     thinking_levels: [...DEFAULT_THINKING_LEVELS],
     temperature: 0,
@@ -112,6 +115,7 @@ function toRow(model: ProviderModelInfo): ModelRow {
     id: model.id || '',
     model: model.model,
     name: model.name || '',
+    kind: model.kind === 'image' ? 'image' : 'chat',
     thinking: normalized.thinking,
     thinking_levels: normalized.levels,
     temperature: model.temperature ?? 0,
@@ -134,12 +138,19 @@ const form = reactive({
 })
 
 const providerTemplate = computed(() => providerOf(form.provider))
-const apiModes = computed(() => providerApiModes(form.provider))
-const showApiMode = computed(() => apiModes.value.length > 1)
-const apiModeOptions: Array<{ value: ApiMode; label: string }> = [
-  { value: 'openai', label: 'OpenAI 兼容' },
-  { value: 'anthropic', label: 'Anthropic 兼容' },
-]
+const apiModeOptions = computed<Array<{ value: ApiMode; label: string }>>(() => {
+  const modes = providerApiModes(form.provider)
+  const options: Array<{ value: ApiMode; label: string }> = [
+    { value: 'openai', label: 'OpenAI Chat Completions' },
+    { value: 'openai-responses', label: 'OpenAI Responses' },
+  ]
+  if (modes.includes('anthropic')) {
+    options.push({ value: 'anthropic', label: 'Anthropic Messages' })
+  }
+  return options
+})
+const showApiMode = computed(() => apiModeOptions.value.length > 1)
+const baseUrlLocked = computed(() => form.provider !== 'custom')
 const apiKeyPlaceholder = computed(() => (
   props.initial?.api_key_set ? `${props.initial.api_key_hint}（留空不修改）` : ''
 ))
@@ -180,7 +191,7 @@ function toggleAdvanced(row: ModelRow): void {
 }
 
 function applyModelDefaults(row: ModelRow): void {
-  if (!row.model.trim()) return
+  if (!row.model.trim() || row.kind === 'image') return
   const limits = modelDefaults(row.model, form.provider)
   if (!row.context_length) row.context_length = limits.context
   if (!row.max_output_tokens) row.max_output_tokens = limits.output
@@ -285,6 +296,7 @@ function payload(): ProviderPayload | null {
     id: row.id || null,
     model: row.model.trim(),
     name: row.name.trim(),
+    kind: row.kind,
     thinking: row.thinking,
     thinking_levels: row.thinking_levels,
     temperature: Number(row.temperature) || 0,
@@ -351,6 +363,7 @@ defineExpose({ validate, payload })
         <div class="inline">
           <input
             v-model="form.base_url"
+            :readonly="baseUrlLocked"
             :placeholder="providerTemplate.baseUrl || 'https://api.example.com/v1'"
           />
         </div>
@@ -372,6 +385,7 @@ defineExpose({ validate, payload })
         <span></span>
         <span>模型 ID</span>
         <span>显示名称</span>
+        <span>类型</span>
         <span></span>
       </div>
       <div v-if="!form.models.length" class="provider-models-empty">
@@ -383,6 +397,7 @@ defineExpose({ validate, payload })
         class="provider-model-row"
       >
         <button
+          v-if="row.kind === 'chat'"
           type="button"
           class="model-advanced-toggle"
           :aria-expanded="row.expanded"
@@ -405,6 +420,7 @@ defineExpose({ validate, payload })
             />
           </svg>
         </button>
+        <span v-else></span>
         <input
           v-model="row.model"
           placeholder="例如 deepseek-chat"
@@ -412,42 +428,48 @@ defineExpose({ validate, payload })
           @change="applyModelDefaults(row)"
         />
         <input v-model="row.name" placeholder="可选" autocomplete="off" />
+        <select v-model="row.kind" class="model-kind-select" aria-label="模型类型">
+          <option value="chat">对话</option>
+          <option value="image">生图</option>
+        </select>
         <button type="button" class="btn-mini danger" @click="removeModel(index)">删除</button>
-        <div v-if="row.expanded" class="model-advanced-panel">
+        <div v-if="row.expanded && row.kind === 'chat'" class="model-advanced-panel">
           <div class="model-advanced-grid">
-            <label class="model-check">
-              <input v-model="row.supports_reasoning" type="checkbox" />
-              支持扩展思考
-            </label>
-            <label class="model-check">
-              <input v-model="row.supports_images" type="checkbox" />
-              支持图片输入
-            </label>
-            <label class="model-advanced-field">
-              <span>上下文长度</span>
-              <input v-model.number="row.context_length" type="number" min="1" step="1024" />
-            </label>
-            <label class="model-advanced-field">
-              <span>最大输出 tokens</span>
-              <input v-model.number="row.max_output_tokens" type="number" min="1" step="1024" />
-            </label>
-            <label class="model-advanced-field">
-              <span>温度</span>
-              <input v-model.number="row.temperature" type="number" min="0" max="2" step="0.1" />
-            </label>
-            <details class="thinking-multi model-thinking">
-              <summary>{{ levelsSummary(row.thinking_levels) }}</summary>
-              <div class="thinking-options">
-                <label v-for="option in THINKING_OPTIONS" :key="option.value">
-                  <input
-                    type="checkbox"
-                    :checked="row.thinking_levels.includes(option.value)"
-                    @change="toggleLevel(row, option.value, $event)"
-                  />
-                  {{ option.label }}
-                </label>
-              </div>
-            </details>
+            <template v-if="row.kind === 'chat'">
+              <label class="model-check">
+                <input v-model="row.supports_reasoning" type="checkbox" />
+                支持扩展思考
+              </label>
+              <label class="model-check">
+                <input v-model="row.supports_images" type="checkbox" />
+                支持图片输入
+              </label>
+              <label class="model-advanced-field">
+                <span>上下文长度</span>
+                <input v-model.number="row.context_length" type="number" min="1" step="1024" />
+              </label>
+              <label class="model-advanced-field">
+                <span>最大输出 tokens</span>
+                <input v-model.number="row.max_output_tokens" type="number" min="1" step="1024" />
+              </label>
+              <label class="model-advanced-field">
+                <span>温度</span>
+                <input v-model.number="row.temperature" type="number" min="0" max="2" step="0.1" />
+              </label>
+              <details class="thinking-multi model-thinking">
+                <summary>{{ levelsSummary(row.thinking_levels) }}</summary>
+                <div class="thinking-options">
+                  <label v-for="option in THINKING_OPTIONS" :key="option.value">
+                    <input
+                      type="checkbox"
+                      :checked="row.thinking_levels.includes(option.value)"
+                      @change="toggleLevel(row, option.value, $event)"
+                    />
+                    {{ option.label }}
+                  </label>
+                </div>
+              </details>
+            </template>
           </div>
         </div>
       </div>
@@ -463,3 +485,15 @@ defineExpose({ validate, payload })
     </div>
   </div>
 </template>
+
+<style scoped>
+.provider-connection input[readonly] {
+  background: var(--paper-deep);
+  color: var(--muted);
+  cursor: default;
+}
+.provider-connection input[readonly]:focus {
+  border-color: var(--border);
+  box-shadow: none;
+}
+</style>

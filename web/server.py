@@ -45,6 +45,7 @@ from agents.context import (
 )
 from agents.usage import SessionUsage
 from config.settings import settings
+from tools.images import image_content_blocks
 from tools.paths import (
     WorkspacePathError,
     display_path,
@@ -117,6 +118,8 @@ class ProviderModelPayload(BaseModel):
     id: str | None = None
     model: str = ""
     name: str = ""
+    #: ``chat`` or ``image``; image models are used by ``generate_image``.
+    kind: str = "chat"
     thinking: str = "high"
     thinking_levels: list[str] | None = None
     temperature: float = 0.0
@@ -856,6 +859,13 @@ def create_app(
 
     @app.post("/api/providers/{provider_id}/activate")
     def activate_model(provider_id: str, payload: ActivateModelPayload):
+        provider = models.get_provider(provider_id)
+        model = next(
+            (item for item in (provider.models if provider else []) if item.id == payload.model_id),
+            None,
+        )
+        if model is not None and model.kind == "image":
+            raise HTTPException(400, "生图模型不能作为对话模型使用")
         if not models.set_active(provider_id, payload.model_id):
             raise HTTPException(404, "供应商或模型不存在")
         return {"ok": True, **_providers_payload()}
@@ -1602,6 +1612,7 @@ def create_app(
             if len(payload.attachments) > 10:
                 raise HTTPException(400, "一次最多附加 10 个文件")
             lines = ["[Attached files]"]
+            attachment_paths: list[str] = []
             for raw in payload.attachments:
                 try:
                     target = resolve_in_workspace(Path(workspace), raw)
@@ -1610,12 +1621,21 @@ def create_app(
                 if not target.is_file():
                     raise HTTPException(400, f"附件不存在：{raw}")
                 size = target.stat().st_size
+                relative = display_path(Path(workspace), target)
+                attachment_paths.append(relative)
                 lines.append(
-                    f"- {display_path(Path(workspace), target)} "
+                    f"- {relative} "
                     f"({_attachment_kind(target.name)}, {size} bytes)"
                 )
             lines.append("[/Attached files]")
             message = "\n".join([*lines, "", message or "Please review the attached files."])
+            image_blocks = (
+                image_content_blocks(Path(workspace), attachment_paths)
+                if model_cfg.supports_images
+                else []
+            )
+        else:
+            image_blocks = []
 
         if payload.process_id:
             with app.state.continued_lock:
@@ -1721,6 +1741,7 @@ def create_app(
                 subagents=app.state.subagents,
                 workspace_id=workspace_id,
                 subagent_models=prefs.get("subagent_models") or {},
+                image_model=models.active_image(),
                 custom_prompt=app.state.prompts.selected_content(),
             )
         except Exception as exc:
@@ -1744,7 +1765,11 @@ def create_app(
             lock = app.state.locks[session_id]
             try:
                 with lock:
-                    for kind, data in session.ask_stream(message, internal=payload.internal):
+                    for kind, data in session.ask_stream(
+                        message,
+                        internal=payload.internal,
+                        images=image_blocks,
+                    ):
                         if kind == "delta":
                             events.put(("delta", {"text": data}))
                         elif kind == "thought":

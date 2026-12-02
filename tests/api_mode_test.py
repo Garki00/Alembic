@@ -30,6 +30,7 @@ class ApiModeResolutionTest(unittest.TestCase):
         self.assertEqual(resolve_api_mode("deepseek", "anthropic"), "anthropic")
         self.assertEqual(resolve_api_mode("anthropic", "openai"), "openai")
         self.assertEqual(resolve_api_mode("openai", "anthropic"), "anthropic")
+        self.assertEqual(resolve_api_mode("openai", "openai-responses"), "openai-responses")
 
     def test_default_mode_follows_provider(self):
         self.assertEqual(resolve_api_mode("anthropic", ""), "anthropic")
@@ -94,6 +95,50 @@ class ApiModeStoreTest(unittest.TestCase):
             self.assertEqual(saved.api_mode, "")
             raw = json.loads((tmp / "models.json").read_text(encoding="utf-8"))
             self.assertEqual(raw["providers"][0]["api_mode"], "")
+
+    def test_image_model_kind_and_active_image(self):
+        with workspace_tempdir() as tmp:
+            store = ModelStore(tmp / "models.json")
+            saved = store.upsert_provider(
+                {
+                    "provider": "openai",
+                    "name": "OpenAI",
+                    "base_url": "https://api.openai.com/v1",
+                    "api_key": "sk-test",
+                    "models": [
+                        {"model": "gpt-5", "kind": "chat"},
+                        {"model": "gpt-image-1", "kind": "image"},
+                    ],
+                }
+            )
+            self.assertEqual([model.kind for model in saved.models], ["chat", "image"])
+            self.assertEqual(saved.public()["models"][1]["kind"], "image")
+            active = store.active()
+            self.assertIsNotNone(active)
+            self.assertEqual(active.kind, "chat")
+            image = store.active_image()
+            self.assertIsNotNone(image)
+            self.assertEqual(image.model, "gpt-image-1")
+
+    def test_activating_an_image_model_falls_back_to_chat(self):
+        with workspace_tempdir() as tmp:
+            store = ModelStore(tmp / "models.json")
+            saved = store.upsert_provider(
+                {
+                    "provider": "openai",
+                    "name": "OpenAI",
+                    "base_url": "https://api.openai.com/v1",
+                    "api_key": "sk-test",
+                    "models": [
+                        {"model": "gpt-5", "kind": "chat"},
+                        {"model": "gpt-image-1", "kind": "image"},
+                    ],
+                }
+            )
+            image_id = saved.models[1].id
+            self.assertTrue(store.set_active(saved.id, image_id))
+            self.assertEqual(store.active().kind, "chat")
+            self.assertEqual(store.active().model, "gpt-5")
 
 
 if __name__ == "__main__":
