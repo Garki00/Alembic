@@ -32,14 +32,19 @@ const ui = useUiStore()
 const draft = ref('')
 const textarea = ref<HTMLTextAreaElement | null>(null)
 const switcher = ref<HTMLElement | null>(null)
+const menuEl = ref<HTMLElement | null>(null)
+const modelMenu = ref<InstanceType<typeof FloatingMenu> | null>(null)
 const menuOpen = ref(false)
 const menuProviderId = ref('')
 const thinkingSwitcher = ref<HTMLElement | null>(null)
+const thinkingButton = ref<HTMLElement | null>(null)
+const thinkingMenuEl = ref<HTMLElement | null>(null)
 const thinkingOpen = ref(false)
 const modeButton = ref<HTMLElement | null>(null)
 const modeOpen = ref(false)
 const toolsOpen = ref(false)
-const toolsMenu = ref<HTMLElement | null>(null)
+const plusButton = ref<HTMLElement | null>(null)
+const toolsMenuEl = ref<HTMLElement | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
 const attachments = ref<AttachmentInfo[]>([])
 const attachmentPreviews = ref<Record<string, string>>({})
@@ -183,18 +188,31 @@ function onKeydown(event: KeyboardEvent): void {
   }
 }
 
-function toggleTools(): void {
-  toolsOpen.value = !toolsOpen.value
+// 输入框上的浮层互斥：加号、模型、推理、模式同一时刻只展开一个。
+function togglePopover(name: 'tools' | 'model' | 'thinking' | 'mode'): void {
+  const open = name === 'tools' ? toolsOpen.value
+    : name === 'model' ? menuOpen.value
+      : name === 'thinking' ? thinkingOpen.value
+        : modeOpen.value
+  toolsOpen.value = false
   menuOpen.value = false
   thinkingOpen.value = false
   modeOpen.value = false
+  if (open) return
+  if (name === 'tools') toolsOpen.value = true
+  else if (name === 'model') {
+    menuOpen.value = true
+    menuProviderId.value = workspace.activeProviderId || workspace.providers[0]?.id || ''
+  } else if (name === 'thinking') thinkingOpen.value = true
+  else modeOpen.value = true
+}
+
+function toggleTools(): void {
+  togglePopover('tools')
 }
 
 function toggleModeMenu(): void {
-  modeOpen.value = !modeOpen.value
-  menuOpen.value = false
-  thinkingOpen.value = false
-  toolsOpen.value = false
+  togglePopover('mode')
 }
 
 function chooseMode(mode: PermissionMode): void {
@@ -339,18 +357,11 @@ function answerQuestion(value: string): void {
 }
 
 function toggleMenu(): void {
-  menuOpen.value = !menuOpen.value
-  thinkingOpen.value = false
-  modeOpen.value = false
-  if (menuOpen.value) {
-    menuProviderId.value = workspace.activeProviderId || workspace.providers[0]?.id || ''
-  }
+  togglePopover('model')
 }
 
 function toggleThinking(): void {
-  thinkingOpen.value = !thinkingOpen.value
-  menuOpen.value = false
-  modeOpen.value = false
+  togglePopover('thinking')
 }
 
 async function setThinking(level: ThinkingLevel): Promise<void> {
@@ -393,20 +404,18 @@ function openSettings(): void {
 
 function onDocumentClick(event: MouseEvent): void {
   const target = event.target as Node | null
+  const inside = (el: HTMLElement | null): boolean => !!(el && target && el.contains(target))
   if (menuOpen.value) {
-    if (!(switcher.value && target && switcher.value.contains(target))) {
-      menuOpen.value = false
-    }
+    // 菜单已挂到 body，点击菜单本体不应被当成「点外面」关掉。
+    if (!inside(switcher.value) && !inside(menuEl.value)) menuOpen.value = false
   }
   if (thinkingOpen.value) {
-    if (!(thinkingSwitcher.value && target && thinkingSwitcher.value.contains(target))) {
+    if (!inside(thinkingSwitcher.value) && !inside(thinkingMenuEl.value)) {
       thinkingOpen.value = false
     }
   }
   if (toolsOpen.value) {
-    if (!(toolsMenu.value && target && toolsMenu.value.contains(target))) {
-      toolsOpen.value = false
-    }
+    if (!inside(plusButton.value) && !inside(toolsMenuEl.value)) toolsOpen.value = false
   }
 }
 
@@ -419,6 +428,12 @@ function onDocumentKeydown(event: KeyboardEvent): void {
     cacheOpen.value = false
   }
 }
+
+// 切换供应商后菜单内容高度会变，重新贴到输入框上方，避免菜单与按钮之间空出一截。
+watch(menuProviderId, () => {
+  if (!menuOpen.value) return
+  void nextTick(() => modelMenu.value?.place())
+})
 
 watch(
   () => ui.composerFocusTick,
@@ -577,27 +592,37 @@ onBeforeUnmount(() => {
       multiple
       @change="onFiles"
     />
-    <div v-if="toolsOpen && !ui.roleMode" ref="toolsMenu" class="composer-tools-menu">
-      <div class="composer-tool-section">
-        <div class="composer-tool-title">添加</div>
-        <button type="button" class="composer-tool-row" @click="chooseFile">
-          <span class="composer-tool-name">文件</span>
-          <span class="composer-tool-desc">导入文件</span>
-        </button>
+    <FloatingMenu
+      :open="toolsOpen && !ui.roleMode"
+      :anchor="plusButton"
+      :width="300"
+      :height="190"
+      align="left"
+      placement="top"
+      @close="toolsOpen = false"
+    >
+      <div ref="toolsMenuEl" class="composer-tools-menu">
+        <div class="composer-tool-section">
+          <div class="composer-tool-title">添加</div>
+          <button type="button" class="composer-tool-row" @click="chooseFile">
+            <span class="composer-tool-name">文件</span>
+            <span class="composer-tool-desc">导入文件</span>
+          </button>
+        </div>
+        <div class="composer-tool-section">
+          <div class="composer-tool-title">命令</div>
+          <button
+            type="button"
+            class="composer-tool-row"
+            :disabled="compacting || chat.streaming || !chat.sessionId"
+            @click="runCompact"
+          >
+            <span class="composer-tool-name">压缩 <code>compact</code></span>
+            <span class="composer-tool-desc">{{ compacting ? '正在压缩…' : '压缩以上对话内容' }}</span>
+          </button>
+        </div>
       </div>
-      <div class="composer-tool-section">
-        <div class="composer-tool-title">命令</div>
-        <button
-          type="button"
-          class="composer-tool-row"
-          :disabled="compacting || chat.streaming || !chat.sessionId"
-          @click="runCompact"
-        >
-          <span class="composer-tool-name">压缩 <code>compact</code></span>
-          <span class="composer-tool-desc">{{ compacting ? '正在压缩…' : '压缩以上对话内容' }}</span>
-        </button>
-      </div>
-    </div>
+    </FloatingMenu>
     <div class="composer-shell" ref="shellEl">
       <div v-if="attachments.length && !ui.roleMode" class="composer-attachments">
         <div v-if="imageAttachments.length" class="composer-attachment-row">
@@ -683,6 +708,7 @@ onBeforeUnmount(() => {
       <div class="composer-bar">
         <div v-if="!ui.roleMode" class="composer-bar-left">
           <button
+            ref="plusButton"
             type="button"
             class="composer-plus"
             :class="{ active: toolsOpen }"
@@ -716,61 +742,72 @@ onBeforeUnmount(() => {
               <span class="caret" aria-hidden="true">▴</span>
             </button>
 
-            <div v-if="menuOpen" class="model-menu" role="listbox">
-              <p v-if="!workspace.providers.length" class="model-option empty">
-                还没有供应商
-              </p>
-              <template v-else>
-                <div class="model-provider-tabs">
-                  <button
-                    v-for="provider in workspace.providers"
-                    :key="provider.id"
-                    type="button"
-                    class="model-provider-tab"
-                    :class="{ active: provider.id === menuProvider?.id }"
-                    :title="providerTitle(provider)"
-                    @click="switchProvider(provider)"
-                  >
-                    <ProviderIcon :provider="provider.provider" :size="18" />
-                    <span>{{ providerTitle(provider) }}</span>
-                  </button>
-                </div>
-
-                <div class="model-menu-list">
-                  <template v-if="menuProvider">
+            <FloatingMenu
+              ref="modelMenu"
+              :open="menuOpen"
+              :anchor="switcher"
+              :width="340"
+              :height="300"
+              placement="top"
+              @close="menuOpen = false"
+            >
+              <div ref="menuEl" class="model-menu" role="listbox">
+                <p v-if="!workspace.providers.length" class="model-option empty">
+                  还没有供应商
+                </p>
+                <template v-else>
+                  <div class="model-provider-tabs">
                     <button
-                      v-for="model in menuModels"
-                      :key="model.id"
+                      v-for="provider in workspace.providers"
+                      :key="provider.id"
                       type="button"
-                      class="model-option"
-                      :class="{
-                        active: menuProvider.id === workspace.activeProviderId
-                          && model.id === workspace.activeModelId,
-                      }"
-                      role="option"
-                      :aria-selected="menuProvider.id === workspace.activeProviderId
-                        && model.id === workspace.activeModelId"
-                      @click="switchModel(menuProvider, model)"
+                      class="model-provider-tab"
+                      :class="{ active: provider.id === menuProvider?.id }"
+                      :title="providerTitle(provider)"
+                      @click="switchProvider(provider)"
                     >
-                      <span class="model-option-name">{{ model.name || model.model }}</span>
-                      <span class="model-option-meta">
-                        {{ model.model }} · 思考：{{ thinkingLabel(model.thinking) }}
-                      </span>
+                      <ProviderIcon :provider="provider.provider" :size="18" />
+                      <span>{{ providerTitle(provider) }}</span>
                     </button>
-                    <p v-if="!menuModels.length" class="model-option empty">
-                      该供应商还没有模型
-                    </p>
-                  </template>
-                </div>
-              </template>
+                  </div>
 
-              <button type="button" class="model-option manage" @click="openSettings">
-                管理供应商…
-              </button>
-            </div>
+                  <div class="model-menu-list">
+                    <template v-if="menuProvider">
+                      <button
+                        v-for="model in menuModels"
+                        :key="model.id"
+                        type="button"
+                        class="model-option"
+                        :class="{
+                          active: menuProvider.id === workspace.activeProviderId
+                            && model.id === workspace.activeModelId,
+                        }"
+                        role="option"
+                        :aria-selected="menuProvider.id === workspace.activeProviderId
+                          && model.id === workspace.activeModelId"
+                        @click="switchModel(menuProvider, model)"
+                      >
+                        <span class="model-option-name">{{ model.name || model.model }}</span>
+                        <span class="model-option-meta">
+                          {{ model.model }} · 思考：{{ thinkingLabel(model.thinking) }}
+                        </span>
+                      </button>
+                      <p v-if="!menuModels.length" class="model-option empty">
+                        该供应商还没有模型
+                      </p>
+                    </template>
+                  </div>
+                </template>
+
+                <button type="button" class="model-option manage" @click="openSettings">
+                  管理供应商…
+                </button>
+              </div>
+            </FloatingMenu>
           </div>
           <div v-if="workspace.activeModel?.supports_reasoning !== false" ref="thinkingSwitcher" class="thinking-switcher">
             <button
+              ref="thinkingButton"
               type="button"
               class="thinking-switch"
               :disabled="!workspace.activeModel"
@@ -781,21 +818,30 @@ onBeforeUnmount(() => {
               <span>推理</span>
               <strong>{{ thinkingShort(currentThinking) }}</strong>
             </button>
-            <div v-if="thinkingOpen" class="thinking-menu">
-              <input
-                class="thinking-range"
-                type="range"
-                min="0"
-                :max="Math.max(0, thinkingLevels.length - 1)"
-                step="1"
-                :value="thinkingIndex"
-                :disabled="thinkingLevels.length < 2"
-                @input="onThinkingSlide"
-              />
-              <div class="thinking-scale">
-                <span v-for="level in thinkingLevels" :key="level">{{ thinkingShort(level) }}</span>
+            <FloatingMenu
+              :open="thinkingOpen"
+              :anchor="thinkingButton"
+              :width="238"
+              :height="80"
+              placement="top"
+              @close="thinkingOpen = false"
+            >
+              <div ref="thinkingMenuEl" class="thinking-menu">
+                <input
+                  class="thinking-range"
+                  type="range"
+                  min="0"
+                  :max="Math.max(0, thinkingLevels.length - 1)"
+                  step="1"
+                  :value="thinkingIndex"
+                  :disabled="thinkingLevels.length < 2"
+                  @input="onThinkingSlide"
+                />
+                <div class="thinking-scale">
+                  <span v-for="level in thinkingLevels" :key="level">{{ thinkingShort(level) }}</span>
+                </div>
               </div>
-            </div>
+            </FloatingMenu>
           </div>
         </div>
         <div class="composer-bar-right">

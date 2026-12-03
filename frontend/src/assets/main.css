@@ -1644,17 +1644,7 @@ html.resizing .sidebar-toggle { transition: none; }
 }
 .composer-attachment-remove:hover { background: var(--card); color: var(--danger); }
 .composer-tools-menu {
-    position: absolute;
-    left: 28px;
-    bottom: calc(100% - 8px);
-    z-index: 30;
-    width: 300px;
-    padding: 6px;
-    border: 1px solid var(--border);
-    border-radius: 7px;
-    background: var(--card);
-    box-shadow: var(--shadow);
-    animation: arrive 140ms ease-out;
+    padding: 2px;
 }
 .composer-tool-section + .composer-tool-section {
     border-top: 1px solid var(--border-soft);
@@ -1972,21 +1962,11 @@ html.resizing .sidebar-toggle { transition: none; }
 .model-switch:hover { border-color: var(--accent-border); background: var(--surface-tint); }
 .model-switch #model-switch-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-switch .caret { font-size: 9px; color: var(--soft); }
+/* 菜单本体由 FloatingMenu 提供边框与定位，这里只管内部排列 */
 .model-menu {
-    position: absolute;
-    right: 0;
-    bottom: calc(100% + 8px);
-    z-index: 20;
-    min-width: 220px;
-    max-width: 320px;
-    max-height: 300px;
-    overflow-y: auto;
-    padding: 4px;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    background: var(--card);
-    box-shadow: var(--shadow);
-    animation: arrive 140ms ease-out;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
 }
 .model-option {
     display: flex;
@@ -2810,7 +2790,7 @@ html.resizing .sidebar-toggle { transition: none; }
     font-size: 11px;
     text-align: center;
 }
-.model-menu { min-width: 286px; max-width: 370px; }
+.model-menu { width: 100%; }
 .model-provider-tabs {
     display: flex;
     gap: 4px;
@@ -2964,17 +2944,7 @@ html.resizing .sidebar-toggle { transition: none; }
 .thinking-switch:disabled { opacity: 0.45; cursor: default; }
 .thinking-switch strong { font-size: 10.5px; font-weight: 600; color: var(--emerald); }
 .thinking-menu {
-    position: absolute;
-    right: 0;
-    bottom: calc(100% + 8px);
-    z-index: 25;
-    width: 238px;
-    padding: 12px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--card);
-    box-shadow: var(--shadow);
-    animation: arrive 140ms ease-out;
+    padding: 8px;
 }
 .thinking-range {
     width: 100%;

@@ -7,10 +7,12 @@ const props = withDefaults(
     anchor: HTMLElement | null
     width?: number
     height?: number
-    /** `right` opens beside the anchor; `top` opens above it, right-aligned. */
+    /** `right` opens beside the anchor; `top` opens above it. */
     placement?: 'right' | 'top'
+    /** `top` placement only: align the menu's left edge (`left`) or right edge (`right`) to the anchor. */
+    align?: 'left' | 'right'
   }>(),
-  { width: 176, height: 196, placement: 'right' },
+  { width: 176, height: 196, placement: 'right', align: 'right' },
 )
 
 const emit = defineEmits<{ (event: 'close'): void }>()
@@ -24,12 +26,17 @@ function place(): void {
   if (!anchor) return
   const rect = anchor.getBoundingClientRect()
   const gap = 8
-  const maxTop = window.innerHeight - props.height - 8
+  // 先定宽再量高：宽度变了文字折行会变，用未定宽的临时布局量出来的高度会把菜单顶偏。
+  if (root.value) root.value.style.width = `${props.width}px`
+  // 内容高度优先取实际渲染值：菜单项随供应商/模型数量变化，用固定估高会让菜单与锚点之间空出一截。
+  const height = root.value?.offsetHeight || props.height
+  const maxTop = window.innerHeight - height - 8
   if (props.placement === 'top') {
     const maxLeft = window.innerWidth - props.width - 8
-    const left = Math.max(8, Math.min(rect.right - props.width, maxLeft))
+    const preferred = props.align === 'left' ? rect.left : rect.right - props.width
+    const left = Math.max(8, Math.min(preferred, maxLeft))
     // Prefer above the anchor; fall back to below when there is not enough room.
-    let top = rect.top - props.height - gap
+    let top = rect.top - height - gap
     if (top < 8) top = Math.max(8, Math.min(rect.bottom + gap, maxTop))
     style.value = {
       left: `${left}px`,
@@ -88,6 +95,9 @@ watch(
 )
 
 onBeforeUnmount(detach)
+
+// 菜单内容变化后由使用方重新定位（例如切换供应商后高度不同）。
+defineExpose({ place })
 </script>
 
 <template>
