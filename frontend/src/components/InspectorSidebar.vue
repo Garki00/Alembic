@@ -70,7 +70,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <aside class="inspector">
+  <aside class="inspector" :class="{ 'inspector-file-view': activeTab?.kind === 'file' }">
     <div
       class="inspector-resizer"
       role="separator"

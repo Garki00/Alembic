@@ -34,7 +34,11 @@
 }
 
 * { box-sizing: border-box; }
-html, body { height: 100%; }
+html, body, #app {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+}
 body {
     margin: 0;
     background: var(--paper);
@@ -1493,6 +1497,48 @@ html.resizing .sidebar-toggle { transition: none; }
 }
 .prose th { background: var(--paper-deep); font-weight: 600; white-space: nowrap; }
 .prose tbody tr:nth-child(even) { background: rgba(244, 242, 232, 0.45); }
+
+/* 任务列表、脚注与数学公式 */
+.prose .task-list-item { list-style: none; }
+.prose .task-list-item-checkbox { margin: 0 6px 0 0; vertical-align: -1px; accent-color: var(--emerald); }
+.prose .footnotes {
+    margin-top: 18px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-soft);
+    font-size: 11px;
+    color: var(--muted);
+}
+.prose .footnotes-sep { display: none; }
+.prose .footnotes-list { margin: 0; padding-left: 18px; }
+.prose .footnote-item p { margin: 0 0 4px; }
+.prose .footnote-ref { font-size: 0.75em; }
+.prose .footnote-backref { color: var(--emerald); text-decoration: none; }
+.prose .katex-display { margin: 12px 0; overflow-x: auto; overflow-y: hidden; }
+.prose .katex { font-size: 1.05em; }
+.prose sup, .prose sub { font-size: 0.75em; line-height: 0; }
+.raw-html { display: contents; }
+.prose .mermaid {
+    margin: 12px 0;
+    padding: 10px 12px;
+    border: 1px solid var(--border-soft);
+    border-radius: 4px;
+    background: var(--card);
+    text-align: center;
+    overflow-x: auto;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--muted);
+}
+.prose .mermaid svg { max-width: 100%; height: auto; }
+.prose .mermaid-svg { width: 100%; }
+.prose .mermaid-source {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    white-space: pre-wrap;
+    text-align: left;
+}
 
 /* ---------- 输入区 ---------- */
 /* The composer floats over the transcript and paints nothing itself; the blur
@@ -3092,6 +3138,9 @@ html.resizing .sidebar-toggle { transition: none; }
     min-height: 0;
     overflow-y: auto;
 }
+.inspector-file-view .inspector-body {
+    overflow: hidden;
+}
 .inspector-options {
     display: grid;
     gap: 10px;
@@ -3162,7 +3211,7 @@ html.resizing .sidebar-toggle { transition: none; }
     font-size: 10.5px;
     color: var(--muted);
 }
-.file-viewer { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.file-viewer { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; }
 .file-viewer-head {
     display: flex;
     align-items: center;
@@ -3368,7 +3417,13 @@ html.resizing .sidebar-toggle { transition: none; }
 }
 .diff-hover .diff-num { width: 32px; }
 .diff-hover .diff-text { padding-right: 8px; }
-.file-markdown { padding: 14px 16px 24px; }
+.file-markdown {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    overflow: auto;
+    padding: 14px 16px 24px;
+}
 .file-unsupported {
     display: grid;
     gap: 6px;

@@ -49,7 +49,7 @@ export const PERMISSION_MODES: Array<{
   {
     value: 'edit',
     label: '编辑',
-    hint: '工作区文件编辑免审批，命令仍需审批',
+    hint: '工作区文件编辑免审批，部分命令审批',
   },
   {
     value: 'yolo',

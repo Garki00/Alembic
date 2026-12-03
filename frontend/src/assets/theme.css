@@ -94,8 +94,14 @@ html[data-theme='dark'] .tool-card-grid:hover,
 html[data-theme='dark'] .provider-option:hover { border-color: var(--accent-border-soft); }
 
 /* 代码块与表格在深色下不能是亮底 */
-html[data-theme='dark'] .prose pre,
-html[data-theme='dark'] .prose code { background: #161d18; }
+html[data-theme='dark'] .prose pre { background: #161d18; }
+/* 行内代码用比正文底稍浅的弱强调底，不加浅色边框。 */
+html[data-theme='dark'] .prose code {
+    background: var(--surface-tint);
+    border-color: transparent;
+}
+/* `.prose code` 的深色覆盖也会命中代码块内部，这里恢复无底色、无边框。 */
+html[data-theme='dark'] .prose pre code { background: none; border: 0; }
 html[data-theme='dark'] .prose pre { border-color: var(--border-soft); }
 
 /* 其余仍写死浅色底的面板 */

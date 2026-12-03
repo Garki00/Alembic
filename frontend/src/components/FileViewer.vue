@@ -3,9 +3,9 @@ import { computed, ref, watch } from 'vue'
 import { api, errorMessage } from '../api/client'
 import type { WorkspaceFilePreview } from '../api/types'
 import { diffLines, diffStats, parsePatch, type DiffRow, type FileDiff } from '../lib/diff'
-import { renderMarkdown } from '../lib/markdown'
 import { useInspectorStore } from '../stores/inspector'
 import DiffView from './DiffView.vue'
+import MarkdownContent from './MarkdownContent.vue'
 
 const props = defineProps<{ path: string; diff?: FileDiff }>()
 const inspector = useInspectorStore()
@@ -26,10 +26,6 @@ const sizeText = computed(() => {
 
 const isMarkdown = computed(() => file.value?.kind === 'markdown')
 const hasDiff = computed(() => Boolean(props.diff))
-
-const html = computed(() => (
-  isMarkdown.value ? renderMarkdown(file.value?.content || '') : ''
-))
 
 const contentLines = computed<string[]>(() => {
   const text = (file.value?.content || '').replace(/\r\n?/g, '\n')
@@ -179,7 +175,12 @@ function openFileLink(event: MouseEvent): void {
       <span>{{ file.reason || '该格式暂不支持预览' }}</span>
     </div>
     <template v-else-if="file">
-      <div v-if="mode === 'preview'" class="prose file-markdown" v-html="html" @click="openFileLink"></div>
+      <MarkdownContent
+        v-if="mode === 'preview'"
+        class="file-markdown"
+        :source="file.content"
+        @click="openFileLink"
+      />
       <div v-else class="code-frame">
         <pre class="code-gutter" aria-hidden="true">{{ lineNumbers }}</pre>
         <pre class="file-code">{{ file.content }}</pre>

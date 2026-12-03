@@ -23,10 +23,12 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping
 
 from config.permission_rules import PermissionRuleset, first_match
+from tools.command_policy import assess_command
 from tools.readonly_policy import is_read_only_command
 from tools.registry import capability_for
 
 ALLOW = "allow"
+_COMMAND_TOOLS = frozenset({"run_command", "start_process"})
 ASK = "ask"
 DENY = "deny"
 
@@ -195,6 +197,20 @@ def evaluate(
                 "needs_approval": False,
                 "permission_name": "read",
             }
+    command_risk = None
+    if (
+        tool_name in _COMMAND_TOOLS
+        and isinstance(command, str)
+        and command.strip()
+    ):
+        command_risk = assess_command(command)
+        if command_risk.level == "hardline":
+            return _deny(
+                "policy.hardline",
+                capability,
+                command_risk.reason,
+                code="blocked_by_policy",
+            )
     policy = config or PermissionConfig()
     mode = (mode or "build").strip().lower()
 
@@ -243,7 +259,20 @@ def evaluate(
         if rule is not None:
             return _allow("rule.allow", capability, f"{tool_name} is allowed by a permission rule")
 
-    # 7. Edit mode accepts the in-workspace edit surface.
+    # 7. Edit mode allows commands that the command policy does not flag as
+    # elevated; only the elevated subset still asks.
+    if (
+        mode == "edit"
+        and command_risk is not None
+        and command_risk.level != "elevated"
+    ):
+        return _allow(
+            "mode.edit.command",
+            capability,
+            "Edit mode allows commands without elevated risk",
+        )
+
+    # 8. Edit mode accepts the in-workspace edit surface.
     if (
         mode == "edit"
         and capability.get("permission_name") == "edit"
@@ -251,5 +280,5 @@ def evaluate(
     ):
         return _allow("mode.edit.file_edit", capability, "Edit mode allows in-workspace file edits")
 
-    # 8. Remaining modes share the capability-based evaluation.
+    # 9. Remaining modes share the capability-based evaluation.
     return _build_evaluation(mode, capability, policy)

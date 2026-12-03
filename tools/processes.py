@@ -247,7 +247,7 @@ class ProcessManager:
         except OSError as exc:
             raise OSError(f"Could not create log file {log_path}: {exc}") from exc
 
-        invocation = build_invocation(chosen, text, cwd)
+        invocation = build_invocation(chosen, text, cwd, sandboxed=sandbox is not None)
         env = build_child_env({"PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"})
         if invocation.shell:
             command_line = str(invocation.argv)
@@ -460,7 +460,13 @@ def build_process_tools(ctx: ToolContext, only: set[str] | None = None) -> list:
             return tool_error(
                 "sandbox_unsupported",
                 "WSL terminals are not supported under the Windows sandbox: WSL processes do not inherit the restricted token.",
-                hint="Use powershell / cmd / gitbash; use a separate Linux sandbox backend when WSL is required.",
+                hint="Use cmd or PowerShell 7 when the sandbox is active.",
+            )
+        if chosen == "gitbash" and sandbox is not None:
+            return tool_error(
+                "sandbox_unsupported",
+                "Git Bash cannot run under the write-restricted sandbox: MSYS2 creates a named signal pipe whose default security descriptor does not grant the sandbox capability.",
+                hint="Use cmd or PowerShell 7 when the sandbox is active.",
             )
         try:
             record = manager.start(

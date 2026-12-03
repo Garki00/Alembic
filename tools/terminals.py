@@ -96,12 +96,18 @@ def _which(name: str) -> str:
     return found or ""
 
 
-def _powershell_path() -> str:
-    candidates = [
-        os.getenv("SystemRoot", r"C:\Windows") + r"\System32\WindowsPowerShell\v1.0\powershell.exe",
-        _which("powershell.exe"),
-        _which("pwsh.exe"),
-    ]
+def _powershell_path(sandboxed: bool = False) -> str:
+    system_powershell = (
+        os.getenv("SystemRoot", r"C:\Windows")
+        + r"\System32\WindowsPowerShell\v1.0\powershell.exe"
+    )
+    # Windows PowerShell 5.1 cannot load its managed engine under a
+    # restricted token (0x8009001d), so sandboxed commands prefer PowerShell 7.
+    candidates = (
+        [_which("pwsh.exe"), system_powershell, _which("powershell.exe")]
+        if sandboxed
+        else [system_powershell, _which("powershell.exe"), _which("pwsh.exe")]
+    )
     return _existing(candidates)
 
 
@@ -153,7 +159,7 @@ def _posix_bash_path() -> str:
     return _which("bash") or _which("sh") or "/bin/sh"
 
 
-def _resolve(value: str | None) -> tuple[str, str]:
+def _resolve(value: str | None, *, sandboxed: bool = False) -> tuple[str, str]:
     terminal = normalize_terminal(value)
     if os.name != "nt":
         return "posix", _posix_bash_path()
@@ -164,7 +170,7 @@ def _resolve(value: str | None) -> tuple[str, str]:
         "gitbash": _git_bash_path,
         "wsl": _wsl_path,
     }
-    path = finders[terminal]()
+    path = finders[terminal](sandboxed=sandboxed) if terminal == "powershell" else finders[terminal]()
     if not path:
         raise TerminalUnavailable(f"Cannot find the {TERMINAL_LABELS[terminal]} executable.")
     return terminal, path
@@ -202,6 +208,8 @@ def build_invocation(
     terminal: str | None,
     command: str,
     cwd: str | Path | None,
+    *,
+    sandboxed: bool = False,
 ) -> TerminalInvocation:
     """Build one terminal invocation.
 
@@ -215,7 +223,7 @@ def build_invocation(
         TerminalUnavailable: The preferred terminal is missing.
     """
     text = str(command or "")
-    resolved, executable = _resolve(terminal)
+    resolved, executable = _resolve(terminal, sandboxed=sandboxed)
     workdir = str(cwd) if cwd else None
 
     if resolved == "powershell":

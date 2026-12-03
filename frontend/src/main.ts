@@ -7,6 +7,7 @@ import './assets/theme.css'
 import './assets/messages.css'
 import './assets/session-status.css'
 import './assets/layout.css'
+import 'katex/dist/katex.min.css'
 
 initAuthToken()
 

@@ -87,6 +87,7 @@
 - 没有可用沙盒后端时返回 `sandbox_unavailable`，不回退到宿主机执行；POSIX 原生后端尚未实现，同样失败关闭。
 - Windows 后端（`tools/sandbox/windows_acl.py`）用 `WRITE_RESTRICTED` 受限令牌 + Low 完整性：restricting SIDs 含当前用户、Everyone、工作区 SID 与本次任务的临时目录 SID；工作区 ACE 与临时 ACE 只授予写与删除，根目录对 Everyone 拒绝 `FILE_DELETE_CHILD` 并标记 Low。
 - 工作区 SID 由规范化路径的 SHA-256 派生，同一工作区跨进程稳定；临时目录按 spawn 新建、结束即删除。
+- 标签被拒绝（Win32 5）时，先给当前用户补一条最小的 `WRITE_OWNER` ACE 再重试；所有者或拥有 `WRITE_DAC` 的普通用户不需要提权或手动 icacls。
 - 读取与网络不受限；沙盒只约束文件写入与删除。子进程的 `TMP` / `TEMP` 指向本次任务的私有临时目录。
 - 子进程环境变量走 `tools/env.py` 白名单，模型密钥不继承；内置运行时目录排在 PATH 最前。
 - 命令策略（`tools/command_policy.py`）在审批之外：不可恢复的高危命令直接拒绝，可恢复的危险操作把原因带进审批卡片。它按文本匹配，不是 shell 解释器，也不是文件隔离边界。
@@ -94,7 +95,7 @@
 ## 审批与权限
 
 - 判定顺序固定为：拒绝规则 → 询问规则 → 计划闸门 → alwaysAsk → 免审批放行 → 允许规则 → 模式默认。规则按「工具 + 命令 / 路径 / 域名」匹配，支持 `prefix:*`、`*` 通配与 `*` 工具名。
-- 权限模式决定是否弹审批：计划 / 构建（默认）/ 编辑 / 免审批。计划模式在审批前拒绝非只读能力；编辑模式只豁免工作区内 `permission_name=edit` 的文件编辑；免审批仍受规则、命令策略与工作区路径限制。
+- 权限模式决定是否弹审批：计划 / 构建（默认）/ 编辑 / 免审批。计划模式在审批前拒绝非只读能力；编辑模式豁免工作区内 `permission_name=edit` 的文件编辑，并放行未被命令策略标记为 elevated 的命令；免审批仍受规则、命令策略与工作区路径限制。
 - 工具能力矩阵（`read_only` / `destructive` / `side_effect_scope` / `risk_level` / `needs_approval` / `always_ask` / `allowed_in_plan_mode` / `permission_name`）的基行由工具声明的 `risk` 派生，覆盖字段写在工具模块的 `ToolSpec.capability`；`tools/registry.py` 只负责派发。新增工具必须给出准确 `risk`，不要在各处另写工具风险表。
 - `run_command` 会尝试按命令内容判定只读：仅 Git Bash / WSL（POSIX）生效，解析器 + 命令/参数白名单，任何动态语法、未知命令或写选项都失败关闭；判定通过时本次调用按只读能力处理，规则仍优先。
 - 用户规则存 `data/permissions.json`（可 allow / ask / deny）；工作区 `.alembic/permissions.json` 只读取 deny / ask，项目不能给自己授权。网页端在「设置 → 权限」编辑，接口为 `GET/PUT /api/permissions`。
@@ -136,7 +137,7 @@
 - Vue 3 + Vite + TypeScript + Pinia。组件在 `frontend/src/components/`，状态在 `frontend/src/stores/`，接口封装在 `frontend/src/api/`，纯函数在 `frontend/src/lib/`。
 - 后端字段保持 snake_case，不在 API 层改名；类型写 `frontend/src/api/types.ts`。
 - SSE 帧格式为 `event: xxx\ndata: {json}\n\n`，解析器依赖空行分隔；未知事件忽略。
-- 模型输出的 Markdown 必须经 `lib/markdown.ts` 转义后再 `v-html`，不直接把模型文本写入 `innerHTML`。
+- 模型输出的 Markdown 必须经 `lib/markdown.ts` 解析为 Vue 组件树（HTML 块先经 DOMPurify 清洗，Mermaid 由 `MermaidBlock` 渲染）后再交给模板，不直接把模型文本写入 `innerHTML`。
 - 通用设置只有一处：后端 `PreferencesStore`，前端 `workspace.preferences`。组件不另存 `localStorage`，否则刷新或换浏览器会分叉。
 - 侧栏工作区顺序是界面状态，存在 `ui.workspaceOrder` 并由 `localStorage` 持久化；拖动工作区后自动切换到手动排序，不写入 `preferences`。对话排序方式同样属于 `ui` 视图状态。
 - 设置左侧的「自定义」页包含提示词与角色：卡片与编辑页直接调用 `api/prompts.ts` / `api/roles.ts`，选中项、角色定义与头像全部由后端持久化，组件内不保存副本。

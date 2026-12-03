@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { copyText } from '../lib/clipboard'
-import { renderMarkdown } from '../lib/markdown'
 import { formatDuration, formatStamp } from '../lib/time'
 import { useInspectorStore } from '../stores/inspector'
 import type { AssistantTurn, ChatApproval, ChatQuestion } from '../types/chat'
 import { useWorkspaceStore } from '../stores/workspace'
 import CodeWorkView from './CodeWorkView.vue'
 import GeneratedImageCard from './GeneratedImageCard.vue'
+import MarkdownContent from './MarkdownContent.vue'
 import SunIcon from './SunIcon.vue'
 import TurnSummary from './TurnSummary.vue'
 import WorkSteps from './WorkSteps.vue'
@@ -16,7 +16,6 @@ const props = defineProps<{ turn: AssistantTurn }>()
 const workspace = useWorkspaceStore()
 const inspector = useInspectorStore()
 
-const html = computed(() => renderMarkdown(props.turn.content))
 const resolvedApprovals = computed(
   () => props.turn.approvals.filter((item) => item.status !== 'pending'),
 )
@@ -153,7 +152,7 @@ function openFileLink(event: MouseEvent): void {
         />
       </div>
 
-      <div class="prose" v-html="html" @click="openFileLink"></div>
+      <MarkdownContent :source="turn.content" @click="openFileLink" />
       <TurnSummary :turn="turn" />
 
       <div class="turn-footer">

@@ -251,10 +251,16 @@ def build_shell_tools(ctx: ToolContext) -> list:
             return tool_error(
                 "sandbox_unsupported",
                 "WSL terminals are not supported under the Windows sandbox: WSL processes do not inherit the restricted token.",
-                hint="Use powershell / cmd / gitbash; use a separate Linux sandbox backend when WSL is required.",
+                hint="Use cmd or PowerShell 7 when the sandbox is active.",
+            )
+        if chosen == "gitbash" and ctx.sandbox is not None:
+            return tool_error(
+                "sandbox_unsupported",
+                "Git Bash cannot run under the write-restricted sandbox: MSYS2 creates a named signal pipe whose default security descriptor does not grant the sandbox capability.",
+                hint="Use cmd or PowerShell 7 when the sandbox is active.",
             )
         try:
-            invocation = build_invocation(chosen, text, workdir)
+            invocation = build_invocation(chosen, text, workdir, sandboxed=ctx.sandbox is not None)
         except TerminalUnavailable as exc:
             return tool_error(
                 "terminal_unavailable",

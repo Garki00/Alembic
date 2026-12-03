@@ -121,15 +121,6 @@ async function setTiming(event: Event): Promise<void> {
 async function setPermission(event: Event): Promise<void> {
   const element = event.target as HTMLSelectElement
   const value = element.value as PermissionMode
-  if (value === 'yolo' && store.preferences.permission_mode !== 'yolo') {
-    const confirmed = window.confirm(
-      '免审批模式会让 Agent 无需审批执行普通工具和命令。确认切换吗？',
-    )
-    if (!confirmed) {
-      element.value = store.preferences.permission_mode
-      return
-    }
-  }
   if (!(await save({ permission_mode: value }, '权限设置已更新'))) {
     element.value = store.preferences.permission_mode
   }

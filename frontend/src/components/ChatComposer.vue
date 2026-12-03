@@ -198,12 +198,6 @@ function toggleModeMenu(): void {
 }
 
 function chooseMode(mode: PermissionMode): void {
-  if (mode === 'yolo' && chat.permissionMode !== 'yolo') {
-    const confirmed = window.confirm(
-      '免审批模式会让 Agent 无需审批执行普通工具和命令。确认切换吗？',
-    )
-    if (!confirmed) return
-  }
   chat.setPermissionMode(mode)
   modeOpen.value = false
 }

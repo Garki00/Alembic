@@ -103,10 +103,19 @@ watch(
 watch(
   () => inspector.activeId,
   () => {
+    // 切换标签不应改写侧栏宽度；宽度只在用户拖动或打开时按可用空间收敛。
     queueClamp()
-    inspector.setWidth(inspector.width)
   },
   { flush: 'post' },
+)
+
+// 打开侧栏时先按可用宽度收敛，避免先按保存宽度展开再回缩的抖动。
+watch(
+  () => inspector.open,
+  (open) => {
+    if (open) clampLayout()
+  },
+  { flush: 'pre' },
 )
 
 watch(

@@ -115,12 +115,29 @@ class DecisionTest(unittest.TestCase):
             ("edit", "write_file", {"path": "a.txt"}, "allow"),
             ("edit", "apply_patch", {"patch": ""}, "allow"),
             ("edit", "delete_file", {"path": "a.txt"}, "ask"),
-            ("edit", "run_command", {"command": "echo x"}, "ask"),
+            ("edit", "run_command", {"command": "echo x"}, "allow"),
+            ("edit", "start_process", {"command": "echo x"}, "allow"),
+            ("edit", "run_command", {"command": "rm -rf build"}, "ask"),
             ("yolo", "write_file", {"path": "a.txt"}, "allow"),
             ("yolo", "run_command", {"command": "echo x"}, "allow"),
         ]
         for mode, tool, args, expected in cases:
             self.assertEqual(evaluate(tool, args, mode=mode).behavior, expected, (mode, tool))
+
+    def test_hardline_command_is_denied_in_every_mode(self):
+        for mode in ("plan", "build", "edit", "yolo"):
+            decision = evaluate(
+                "run_command", {"command": "mkfs.ext4 /dev/sdb"}, mode=mode
+            )
+            self.assertEqual(decision.behavior, "deny", mode)
+            self.assertEqual(decision.code, "blocked_by_policy", mode)
+
+    def test_edit_mode_still_honours_ask_rules(self):
+        rules = PermissionRuleset(ask=[PermissionRule("run_command", "echo:*")])
+        decision = evaluate(
+            "run_command", {"command": "echo x"}, mode="edit", rules=rules
+        )
+        self.assertEqual(decision.behavior, "ask")
 
     def test_plan_asks_for_network_reads_that_need_approval(self):
         decision = evaluate("fetch_url", {"url": "https://example.com/a"}, mode="plan")

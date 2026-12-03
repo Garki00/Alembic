@@ -47,6 +47,10 @@ _TOKEN_ASSIGN_PRIMARY = 0x0001
 _TOKEN_ADJUST_DEFAULT = 0x0080
 _WRITE_RESTRICTED = 0x00000008
 _TOKEN_INTEGRITY_LEVEL = 25
+_TOKEN_GROUPS = 2
+_TOKEN_DEFAULT_DACL_INFO = 6
+_FILE_ALL_ACCESS = 0x001F01FF
+_SE_GROUP_LOGON_ID = 0xC0000000
 _SE_FILE_OBJECT = 1
 _DACL_SECURITY_INFORMATION = 0x00000004
 _LABEL_SECURITY_INFORMATION = 0x00000010
@@ -60,6 +64,7 @@ _SUB_CONTAINERS_AND_OBJECTS_INHERIT = 0x3
 _FILE_GENERIC_WRITE = 0x120116
 _DELETE = 0x00010000
 _FILE_DELETE_CHILD = 0x00000040
+_WRITE_OWNER = 0x00080000
 _SE_GROUP_INTEGRITY = 0x00000020
 _ACL_REVISION = 2
 _SYSTEM_MANDATORY_LABEL_ACE_TYPE = 17
@@ -113,6 +118,9 @@ if _IS_WINDOWS:
 
     class _TOKEN_MANDATORY_LABEL(ctypes.Structure):
         _fields_ = [("Label", _SID_AND_ATTRIBUTES)]
+
+    class _TOKEN_DEFAULT_DACL(ctypes.Structure):
+        _fields_ = [("DefaultDacl", ctypes.c_void_p)]
 
     class _TRUSTEE_W(ctypes.Structure):
         _fields_ = [
@@ -268,6 +276,92 @@ def _user_sid_bytes() -> bytes:
         _kernel32.CloseHandle(token)
 
 
+def _logon_sid_bytes() -> bytes | None:
+    """Return the current token's logon SID, which the desktop DACL keys on."""
+    token = wt.HANDLE()
+    if not _advapi32.OpenProcessToken(
+        _kernel32.GetCurrentProcess(), _TOKEN_QUERY, ctypes.byref(token)
+    ):
+        return None
+    try:
+        size = wt.DWORD(0)
+        _advapi32.GetTokenInformation(token, _TOKEN_GROUPS, None, 0, ctypes.byref(size))
+        if size.value == 0:
+            return None
+        buffer = ctypes.create_string_buffer(size.value)
+        if not _advapi32.GetTokenInformation(
+            token, _TOKEN_GROUPS, buffer, size, ctypes.byref(size)
+        ):
+            return None
+        count = ctypes.cast(buffer, ctypes.POINTER(wt.DWORD))[0]
+        entry_size = ctypes.sizeof(_SID_AND_ATTRIBUTES)
+        base = ctypes.addressof(buffer) + 8
+        for index in range(count):
+            entry = base + index * entry_size
+            sid_pointer = ctypes.cast(entry, ctypes.POINTER(ctypes.c_void_p))[0]
+            attributes = ctypes.cast(entry + ctypes.sizeof(ctypes.c_void_p), ctypes.POINTER(wt.DWORD))[0]
+            if attributes & _SE_GROUP_LOGON_ID and sid_pointer:
+                length = int(_advapi32.GetLengthSid(ctypes.c_void_p(sid_pointer)))
+                return ctypes.string_at(sid_pointer, length)
+        return None
+    finally:
+        _kernel32.CloseHandle(token)
+
+
+def _set_token_default_dacl(token: wt.HANDLE, sids: list[bytes]) -> None:
+    """Grant the restricting SIDs full access in the token's default DACL.
+
+    A restricted token also applies its restricting SIDs to objects the child
+    creates; without this the child cannot open its own events and ALPC ports
+    and DLL initialization fails with 0xC0000142.
+    """
+    size = wt.DWORD(0)
+    _advapi32.GetTokenInformation(token, _TOKEN_DEFAULT_DACL_INFO, None, 0, ctypes.byref(size))
+    old_acl = ctypes.c_void_p()
+    if size.value:
+        buffer = ctypes.create_string_buffer(size.value)
+        if _advapi32.GetTokenInformation(
+            token, _TOKEN_DEFAULT_DACL_INFO, buffer, size, ctypes.byref(size)
+        ):
+            old_acl = ctypes.cast(buffer, ctypes.POINTER(ctypes.c_void_p))[0]
+
+    unique: list[bytes] = []
+    for sid in sids:
+        if sid not in unique:
+            unique.append(sid)
+    buffers = [ctypes.create_string_buffer(sid, len(sid)) for sid in unique]
+    entries = (_EXPLICIT_ACCESS_W * len(buffers))()
+    for index, buffer in enumerate(buffers):
+        entries[index].grfAccessPermissions = _FILE_ALL_ACCESS
+        entries[index].grfAccessMode = _GRANT_ACCESS
+        entries[index].grfInheritance = 0
+        entries[index].Trustee.TrusteeForm = _TRUSTEE_IS_SID
+        entries[index].Trustee.TrusteeType = _TRUSTEE_IS_UNKNOWN
+        entries[index].Trustee.ptstrName = ctypes.cast(buffer, ctypes.c_void_p)
+
+    new_acl = ctypes.c_void_p()
+    result = _advapi32.SetEntriesInAclW(
+        len(buffers), entries, old_acl, ctypes.byref(new_acl)
+    )
+    if result != 0:
+        raise SandboxError(
+            "sandbox_token_failed",
+            f"Could not extend the token default DACL: Win32 {result}",
+        )
+    try:
+        information = _TOKEN_DEFAULT_DACL()
+        information.DefaultDacl = new_acl
+        if not _advapi32.SetTokenInformation(
+            token,
+            _TOKEN_DEFAULT_DACL_INFO,
+            ctypes.byref(information),
+            ctypes.sizeof(information),
+        ):
+            _raise_win32("sandbox_token_failed", "Could not apply the token default DACL.")
+    finally:
+        _kernel32.LocalFree(new_acl)
+
+
 def _create_restricted_token(restricting: list[bytes]) -> wt.HANDLE:
     token = wt.HANDLE()
     if not _advapi32.OpenProcessToken(
@@ -307,6 +401,7 @@ def _create_restricted_token(restricting: list[bytes]) -> wt.HANDLE:
     ):
         _kernel32.CloseHandle(restricted)
         _raise_win32("sandbox_token_failed", "Could not lower the restricted token to Low integrity.")
+    _set_token_default_dacl(restricted, restricting)
     return restricted
 
 
@@ -436,6 +531,52 @@ def _apply_dacl(path: Path, grants: list[bytes], *, deny_child_delete: bool) -> 
     _kernel32.LocalFree(descriptor)
 
 
+def _add_allow_ace(path: Path, sid: bytes, mask: int, inheritance: int) -> None:
+    """Merge one Allow ACE into the object's DACL; idempotent for the same SID and mask."""
+    descriptor, dacl = _dacl_from_path(str(path))
+    try:
+        if any(
+            entry_sid == sid and ace_type == 0 and (entry_mask & mask) == mask
+            for entry_sid, entry_mask, ace_type in _acl_entries(dacl)
+        ):
+            return
+        buffer = ctypes.create_string_buffer(sid, len(sid))
+        access = _EXPLICIT_ACCESS_W()
+        access.grfAccessPermissions = mask
+        access.grfAccessMode = _GRANT_ACCESS
+        access.grfInheritance = inheritance
+        access.Trustee.TrusteeForm = _TRUSTEE_IS_SID
+        access.Trustee.TrusteeType = _TRUSTEE_IS_UNKNOWN
+        access.Trustee.ptstrName = ctypes.cast(buffer, ctypes.c_void_p)
+        array = (_EXPLICIT_ACCESS_W * 1)(access)
+        new_dacl = ctypes.c_void_p()
+        result = _advapi32.SetEntriesInAclW(1, array, dacl, ctypes.byref(new_dacl))
+        if result != 0:
+            raise SandboxError(
+                "sandbox_acl_failed",
+                f"Could not build the DACL for {path}: Win32 {result}",
+            )
+        try:
+            set_result = _advapi32.SetNamedSecurityInfoW(
+                str(path),
+                _SE_FILE_OBJECT,
+                _DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                new_dacl,
+                None,
+            )
+        finally:
+            _kernel32.LocalFree(new_dacl)
+        if set_result != 0:
+            raise SandboxError(
+                "sandbox_acl_failed",
+                f"Could not apply the DACL to {path}: Win32 {set_result}",
+            )
+    finally:
+        _kernel32.LocalFree(descriptor)
+
+
 def _label_is_low(path: Path) -> bool:
     descriptor = ctypes.c_void_p()
     sacl = ctypes.c_void_p()
@@ -504,6 +645,32 @@ def _set_low_label(path: Path) -> None:
         ctypes.c_void_p(),
         ctypes.cast(acl, ctypes.c_void_p),
     )
+    if result == 5:
+        # 修复原因：所有者的隐式权限只有 READ_CONTROL 与 WRITE_DAC，而 SACL
+        # 标签还需要 WRITE_OWNER。所有者本来就能改 DACL，这里先给自己补一条
+        # 最小的 WRITE_OWNER ACE 再重试，避免普通用户工作区必须提权或手动
+        # icacls；补授权失败仍按失败关闭处理。
+        try:
+            _add_allow_ace(path, _user_sid_bytes(), _WRITE_OWNER, 0)
+        except SandboxError as exc:
+            raise SandboxError(
+                "sandbox_workspace_rights",
+                f"Could not obtain WRITE_OWNER on {path}: {exc.message}",
+                hint=(
+                    "The workspace must be on a local NTFS volume and grant the current "
+                    "user WRITE_DAC; move the workspace under the user profile or ask its "
+                    "owner to grant Full control."
+                ),
+            ) from exc
+        result = _advapi32.SetNamedSecurityInfoW(
+            str(path),
+            _SE_FILE_OBJECT,
+            _LABEL_SECURITY_INFORMATION,
+            ctypes.c_void_p(),
+            ctypes.c_void_p(),
+            ctypes.c_void_p(),
+            ctypes.cast(acl, ctypes.c_void_p),
+        )
     if result != 0:
         raise SandboxError(
             "sandbox_label_failed",
@@ -696,7 +863,11 @@ class WindowsAclSandbox:
         try:
             user = _user_sid_bytes()
             everyone, _ = _sid_bytes_from_string(_EVERYONE_SID)
-            token = _create_restricted_token([user, everyone])
+            sids = [user, everyone]
+            logon = _logon_sid_bytes()
+            if logon is not None:
+                sids.append(logon)
+            token = _create_restricted_token(sids)
             _kernel32.CloseHandle(token)
             return True
         except SandboxError as exc:
@@ -782,7 +953,11 @@ class WindowsAclSandbox:
         everyone_sid, _ = _sid_bytes_from_string(_EVERYONE_SID)
         workspace_data, _ = _sid_bytes_from_string(workspace_sid)
         temp_data, _ = _sid_bytes_from_string(temp_sid)
-        token = _create_restricted_token([user_sid, everyone_sid, workspace_data, temp_data])
+        logon_sid = _logon_sid_bytes()
+        restricting = [everyone_sid, workspace_data, temp_data]
+        if logon_sid is not None:
+            restricting.append(logon_sid)
+        token = _create_restricted_token(restricting)
 
         stdout_handle = stderr_handle = stdin_handle = 0
         stdout_stream = stderr_stream = None
@@ -793,6 +968,7 @@ class WindowsAclSandbox:
             stdin_handle = _null_handle()
             startup = _STARTUPINFO()
             startup.cb = ctypes.sizeof(startup)
+            startup.lpDesktop = "winsta0\\default"
             startup.dwFlags = _STARTF_USESTDHANDLES
             startup.hStdInput = stdin_handle
             startup.hStdOutput = stdout_write
