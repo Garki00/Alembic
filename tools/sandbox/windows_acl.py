@@ -220,6 +220,55 @@ def _raise_win32(code: str, message: str, *, hint: str = "") -> None:
     raise SandboxError(code, f"{message}{suffix}", hint=hint)
 
 
+_NESTED_TOKEN_DETAIL = (
+    "当前进程已运行在受限令牌中（例如从沙盒终端启动），"
+    "无法再创建嵌套沙盒；请从普通桌面或终端重新启动 Alembic。"
+)
+
+
+def _current_token_is_restricted() -> bool:
+    """Return whether this process already runs under a restricted/sandbox token.
+
+    ``IsTokenRestricted`` is not sufficient here: sandbox tokens created by other
+    hosts can carry restricting SIDs while that API still reports false, so read
+    ``TokenIsRestricted`` / ``TokenIsSandboxed`` from the token itself.
+    """
+    token = wt.HANDLE()
+    if not _advapi32.OpenProcessToken(
+        _kernel32.GetCurrentProcess(), _TOKEN_QUERY, ctypes.byref(token)
+    ):
+        return False
+    try:
+        for information_class in (40, 47):  # TokenIsRestricted, TokenIsSandboxed
+            size = wt.DWORD(0)
+            _advapi32.GetTokenInformation(
+                token, information_class, None, 0, ctypes.byref(size)
+            )
+            if not size.value:
+                continue
+            buffer = ctypes.create_string_buffer(size.value)
+            if not _advapi32.GetTokenInformation(
+                token,
+                information_class,
+                buffer,
+                size,
+                ctypes.byref(size),
+            ):
+                continue
+            if ctypes.cast(buffer, ctypes.POINTER(wt.DWORD))[0]:
+                return True
+        return False
+    finally:
+        _kernel32.CloseHandle(token)
+
+
+def _probe_failure(restricted: bool, detail: str) -> tuple[str, str]:
+    """Choose the status detail and reason code for a failed token probe."""
+    if restricted:
+        return _NESTED_TOKEN_DETAIL, "sandbox_nested_token"
+    return detail, "sandbox_token_unavailable"
+
+
 def _sid_bytes_from_string(value: str) -> tuple[bytes, ctypes.Array]:
     pointer = ctypes.c_void_p()
     if not _advapi32.ConvertStringSidToSidW(value, ctypes.byref(pointer)):
@@ -811,6 +860,7 @@ class WindowsAclSandbox:
         self._granted: set[str] = set()
         self._temp_dirs: list[Path] = []
         self._probe_error = ""
+        self._probe_reason = ""
 
     def _workspace_grants(self, root: Path) -> tuple[str, bytes]:
         sid = workspace_write_sid(root)
@@ -841,7 +891,7 @@ class WindowsAclSandbox:
                 self.backend,
                 "win32",
                 self._probe_error,
-                reasons=("sandbox_unavailable",),
+                reasons=(self._probe_reason or "sandbox_unavailable",),
             )
         if not self._can_create_token():
             return SandboxStatus(
@@ -849,7 +899,7 @@ class WindowsAclSandbox:
                 self.backend,
                 "win32",
                 self._probe_error or "无法创建受限令牌，命令不会执行。",
-                reasons=("sandbox_token_unavailable",),
+                reasons=(self._probe_reason or "sandbox_token_unavailable",),
             )
         return SandboxStatus(
             not self._probe_error,
@@ -871,10 +921,14 @@ class WindowsAclSandbox:
             _kernel32.CloseHandle(token)
             return True
         except SandboxError as exc:
-            self._probe_error = exc.message
+            self._probe_error, self._probe_reason = _probe_failure(
+                _current_token_is_restricted(), exc.message
+            )
             return False
         except OSError as exc:
-            self._probe_error = str(exc)
+            self._probe_error, self._probe_reason = _probe_failure(
+                _current_token_is_restricted(), str(exc)
+            )
             return False
 
     def prepare_workspace(self, policy: SandboxPolicy) -> None:

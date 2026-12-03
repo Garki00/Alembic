@@ -3,11 +3,17 @@
 
 from __future__ import annotations
 
+import os
 import unittest
 from pathlib import Path
 
 from tools.sandbox.base import SandboxPolicy, SandboxStatus
-from tools.sandbox.windows_acl import temp_write_sid, workspace_write_sid
+from tools.sandbox.windows_acl import (
+    _NESTED_TOKEN_DETAIL,
+    _probe_failure,
+    temp_write_sid,
+    workspace_write_sid,
+)
 
 _SID_PATTERN = r"^S-1-5-21-\d+-\d+-\d+-\d+$"
 
@@ -50,6 +56,29 @@ class SandboxPolicyTest(unittest.TestCase):
         self.assertEqual(payload["enforcement"], "partial")
         self.assertEqual(payload["reasons"], [])
         self.assertNotIn("network_modes", payload)
+
+
+class SandboxTokenProbeTest(unittest.TestCase):
+    def test_nested_token_failure_gets_actionable_detail(self) -> None:
+        detail, reason = _probe_failure(True, "Could not create the restricted token.")
+        self.assertEqual(detail, _NESTED_TOKEN_DETAIL)
+        self.assertEqual(reason, "sandbox_nested_token")
+
+    def test_plain_failure_keeps_win32_detail(self) -> None:
+        detail, reason = _probe_failure(False, "Could not create the restricted token.")
+        self.assertEqual(detail, "Could not create the restricted token.")
+        self.assertEqual(reason, "sandbox_token_unavailable")
+
+    @unittest.skipUnless(os.name == "nt", "Windows-only status")
+    def test_cached_probe_failure_keeps_nested_reason(self) -> None:
+        from tools.sandbox.windows_acl import WindowsAclSandbox
+
+        sandbox = WindowsAclSandbox()
+        sandbox._probe_error = _NESTED_TOKEN_DETAIL
+        sandbox._probe_reason = "sandbox_nested_token"
+        status = sandbox.status()
+        self.assertFalse(status.ready)
+        self.assertEqual(status.reasons, ("sandbox_nested_token",))
 
 
 if __name__ == "__main__":
