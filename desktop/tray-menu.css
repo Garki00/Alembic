@@ -1,0 +1,78 @@
+/* 托盘右键菜单：与主界面共用同一套色板、圆角和阴影 token。
+   原生 Menu 由系统绘制，无法匹配 ALEMBIC 的浅色/深色主题，因此这里用无边框窗口自绘。 */
+
+:root {
+  color-scheme: light;
+  --card: #fffdf8;
+  --ink: #4c5549;
+  --border: #dedfd4;
+  --border-soft: #e9eae0;
+  --hover-bg: #eef1e8;
+  --shadow: 0 18px 36px -24px rgba(76, 85, 73, 0.45);
+}
+
+html[data-theme='dark'] {
+  color-scheme: dark;
+  --card: #1c2420;
+  --ink: #e6ece1;
+  --border: #2c3830;
+  --border-soft: #232d26;
+  --hover-bg: #232d27;
+  --shadow: 0 22px 48px -28px rgba(0, 0, 0, 0.75);
+}
+
+* { box-sizing: border-box; }
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: transparent;
+}
+
+body {
+  color: var(--ink);
+  font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+  font-size: 12px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+.tray-menu {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  box-shadow: var(--shadow);
+}
+
+.tray-menu-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+}
+
+.tray-menu-item:hover,
+.tray-menu-item:focus-visible {
+  background: var(--hover-bg);
+  outline: none;
+}
+
+.tray-menu-separator {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border-soft);
+}

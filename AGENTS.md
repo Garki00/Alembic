@@ -164,6 +164,7 @@
 桌面版由三部分组成：`frontend/dist`、PyInstaller 后端 `dist/alembic-backend/`（含 `runtimes/win32-x64`）、Electron 外壳 `desktop/`。
 
 - 窗口 `frame: false`，自绘 38px 标题栏（关于 / 最小化 / 最大化还原 / 关闭），应用菜单移除。
+- 托盘：主窗口关闭时隐藏到通知区域；左键唤出，右键打开自绘菜单（打开日志目录 / 退出）。菜单是独立的无边框透明窗口（`desktop/tray-menu.*`），样式复用主界面 token；图标为 `desktop/assets/tray.ico`，打包时经 `extraResources` 放到 `resources/assets/`。
 - `desktop/main.js` 启动后端子进程与静态服务器；`desktop/frontend-server.js` 提供 `frontend/dist` 并把 `/api` 反代到 sidecar，首次 `/?token=` 写入 HttpOnly Cookie。
 - 启动顺序：先建窗口与标题栏 → 启动 sidecar → 先加载页面，不等待健康检查 → 前端对启动期 502/503/504 重试 → 后端惰性导入、关闭 GPU 合成。
 - 构建入口是 `packaging/build-release.ps1`（`build-release.cmd` 为包装）：同步版本 → 前端构建 → `packaging/build.ps1` 后端 + 运行时 → `electron-builder --dir --win` → 生成 NSIS 位图 → `electron-builder --win nsis --prepackaged` → 复制安装包并写 `release.json`、`SHA256SUMS.txt`。

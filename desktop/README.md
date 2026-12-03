@@ -71,7 +71,9 @@ build\release\out\SHA256SUMS.txt
 4. 外壳启动前端静态服务器（`frontend-server.js`）并**立即加载页面**；
 5. `/api/bootstrap` 在启动期对 502/503/504 重试，后端就绪后填充工作区；
 6. 后端健康检查失败时，窗口替换为错误页；
-7. 退出时 `taskkill /T` 结束后端进程树，并关闭静态服务器。
+7. 主窗口关闭时隐藏到通知区域，应用与后端继续运行；从托盘菜单「退出」才执行 `taskkill /T` 结束后端进程树，并关闭静态服务器。
+
+托盘由 `main.js` 创建（图标 `assets/tray.ico`）：左键唤出主窗口，右键打开自绘菜单（打开日志目录 / 退出）。菜单是独立的无边框透明窗口（`tray-menu.html` / `tray-menu.css`），样式跟随应用偏好里的浅色/深色主题。
 
 窗口控制通过 `desktop/preload.js` 暴露的最小 IPC：
 

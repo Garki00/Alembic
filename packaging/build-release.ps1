@@ -268,7 +268,8 @@ foreach ($relative in @(
     "resources\backend\alembic-backend.exe",
     "resources\backend\runtimes\win32-x64\installed.json",
     "resources\install\uninstall-worker.ps1",
-    "resources\install\nsis-postinstall.ps1"
+    "resources\install\nsis-postinstall.ps1",
+    "resources\assets\tray.ico"
 )) {
     Assert-File (Join-Path $unpacked $relative) "Electron app directory is incomplete."
 }

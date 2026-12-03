@@ -37,7 +37,18 @@ try {
   );
 } catch (_) { /* 记不下来也不能影响启动 */ }
 
-const { app, BrowserWindow, Menu, shell, ipcMain, dialog } = require("electron");
+const {
+  app,
+  BrowserWindow,
+  Menu,
+  shell,
+  ipcMain,
+  dialog,
+  Tray,
+  nativeImage,
+  nativeTheme,
+  screen,
+} = require("electron");
 const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
 const { startFrontendServer } = require("./frontend-server");
@@ -104,6 +115,8 @@ const START_TIMEOUT_MS = 90000;
 let backend = null;
 let frontendServer = null;
 let win = null;
+let tray = null;
+let trayMenu = null;
 let quitting = false;
 let backendLog = [];
 let uninstallBusy = false;
@@ -239,6 +252,152 @@ function runtimeDir() {
   const dir = path.join(app.getPath("userData"), "runtime");
   fs.mkdirSync(dir, { recursive: true });
   return dir;
+}
+
+// ---------------------------------------------------------------------------
+// 托盘：关闭窗口时隐藏到通知区域；左键唤出；右键打开自绘菜单。
+// 原生 Menu 由系统绘制，无法匹配 ALEMBIC 的主题，所以右键菜单是一个
+// 无边框透明小窗口，样式复用主界面的色板、圆角和阴影。
+// ---------------------------------------------------------------------------
+
+function showMainWindow() {
+  if (!win || win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
+function hideTrayMenu() {
+  if (trayMenu && !trayMenu.isDestroyed() && trayMenu.isVisible()) {
+    trayMenu.hide();
+  }
+}
+
+function trayPreferencesFile() {
+  const appHome = (process.env.ALEMBIC_HOME || process.env.SMART_AGENT_HOME || "").trim();
+  const home = appHome
+    ? path.resolve(appHome)
+    : path.join(
+      process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"),
+      "Alembic",
+    );
+  const dataDir = (process.env.DATA_DIR || "").trim() || path.join(home, "data");
+  return (process.env.PREFERENCES_FILE || "").trim()
+    || path.join(dataDir, "preferences.json");
+}
+
+function resolveTrayTheme() {
+  // 读取失败（首次启动、文件损坏、自定义数据目录不可读）时跟随系统主题。
+  try {
+    const preferences = JSON.parse(fs.readFileSync(trayPreferencesFile(), "utf8"));
+    if (preferences.theme === "dark") return "dark";
+    if (preferences.theme === "light") return "light";
+  } catch (_) { /* 跟随系统 */ }
+  return nativeTheme.shouldUseDarkColors ? "dark" : "light";
+}
+
+function sendTrayMenuTheme() {
+  if (!trayMenu || trayMenu.isDestroyed()) return;
+  if (trayMenu.webContents.isLoading()) return;
+  trayMenu.webContents.send("tray-menu:theme", resolveTrayTheme());
+}
+
+function createTrayMenuWindow() {
+  return new Promise((resolve) => {
+    const menu = new BrowserWindow({
+      width: 180,
+      height: 80,
+      useContentSize: true,
+      show: false,
+      frame: false,
+      transparent: true,
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      hasShadow: true,
+      backgroundColor: "#00000000",
+      webPreferences: {
+        preload: path.join(__dirname, "tray-menu-preload.js"),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+    trayMenu = menu;
+    menu.setAlwaysOnTop(true, "pop-up-menu");
+    menu.on("blur", () => hideTrayMenu());
+    menu.on("closed", () => {
+      if (trayMenu === menu) trayMenu = null;
+    });
+    menu.webContents.on("did-finish-load", () => {
+      sendTrayMenuTheme();
+      resolve();
+    });
+    menu.loadFile(path.join(__dirname, "tray-menu.html")).catch((error) => {
+      log(`托盘菜单加载失败：${error.message || error}`);
+      resolve();
+    });
+  });
+}
+
+async function showTrayMenu() {
+  if (!tray) return;
+  if (!trayMenu || trayMenu.isDestroyed()) await createTrayMenuWindow();
+  if (!trayMenu || trayMenu.isDestroyed()) return;
+
+  const cursor = screen.getCursorScreenPoint();
+  const display = screen.getDisplayNearestPoint(cursor);
+  const icon = tray.getBounds();
+  const anchor = icon.width > 0 && icon.height > 0
+    ? icon
+    : { x: cursor.x, y: cursor.y, width: 0, height: 0 };
+  const bounds = trayMenu.getBounds();
+  const gap = 8;
+  // 托盘通常在任务栏里：菜单默认贴在图标上方，下面放不下就翻到下方。
+  let x = Math.round(anchor.x + anchor.width - bounds.width);
+  let y = Math.round(anchor.y - bounds.height - gap);
+  if (y < display.workArea.y) y = Math.round(anchor.y + anchor.height + gap);
+  x = Math.min(
+    Math.max(x, display.workArea.x + 4),
+    display.workArea.x + display.workArea.width - bounds.width - 4,
+  );
+  y = Math.min(
+    Math.max(y, display.workArea.y + 4),
+    display.workArea.y + display.workArea.height - bounds.height - 4,
+  );
+
+  trayMenu.setPosition(x, y, false);
+  sendTrayMenuTheme();
+  trayMenu.show();
+  trayMenu.focus();
+}
+
+function createTray() {
+  const iconPath = app.isPackaged
+    ? path.join(process.resourcesPath, "assets", "tray.ico")
+    : path.join(__dirname, "assets", "tray.ico");
+  const image = nativeImage.createFromPath(iconPath);
+  if (image.isEmpty()) {
+    log(`托盘图标加载失败：${iconPath}`);
+    return;
+  }
+  tray = new Tray(image);
+  tray.setToolTip("ALEMBIC");
+  log(`托盘已创建：${iconPath}`);
+  nativeTheme.on("updated", () => {
+    if (trayMenu && !trayMenu.isDestroyed() && trayMenu.isVisible()) sendTrayMenuTheme();
+  });
+  tray.on("click", () => {
+    hideTrayMenu();
+    showMainWindow();
+  });
+  tray.on("right-click", () => {
+    void showTrayMenu();
+  });
 }
 
 function tail(file, limit = 40) {
@@ -531,6 +690,13 @@ function createWindow() {
   });
   win.on("closed", () => {
     win = null;
+  });
+  win.on("close", (event) => {
+    // 有托盘时把关闭理解为「收进通知区域」；真正退出走托盘菜单或 app.quit()。
+    if (quitting || !tray) return;
+    event.preventDefault();
+    hideTrayMenu();
+    win.hide();
   });
 
   // 自检兜底：万一一直没跑到应用页，也要留下报告并退出
@@ -1088,6 +1254,20 @@ function registerDesktopIpc() {
     ok: true,
     maximized: Boolean(win && !win.isDestroyed() && win.isMaximized()),
   }));
+
+  ipcMain.handle("tray-menu:action", async (_event, action) => {
+    hideTrayMenu();
+    if (action === "logs") {
+      const error = await shell.openPath(runtimeDir());
+      if (error) log(`打开日志目录失败：${error}`);
+    } else if (action === "quit") {
+      quitting = true;
+      app.quit();
+    }
+    return { ok: true };
+  });
+
+  ipcMain.on("tray-menu:close", () => hideTrayMenu());
 }
 
 // 单实例锁：拿不到时不能一律退出——目录不可写时 Chromium 建不了锁文件，
@@ -1120,10 +1300,7 @@ if (!gotLock && otherInstance) {
   } catch (_) { /* 写不了就退化成允许多实例 */ }
 
   app.on("second-instance", () => {
-    if (win) {
-      if (win.isMinimized()) win.restore();
-      win.focus();
-    }
+    showMainWindow();
   });
 
   app.whenReady().then(async () => {
@@ -1145,6 +1322,7 @@ if (!gotLock && otherInstance) {
     }
     // 先把窗口显示出来（启动页），避免「启动后什么都没有」
     createWindow();
+    if (!IS_SMOKE) createTray();
     log("窗口已创建，拉起后端");
     try {
       const { port, token } = await startBackend();
@@ -1172,9 +1350,19 @@ if (!gotLock && otherInstance) {
   });
 }
 
-app.on("window-all-closed", () => app.quit());
+app.on("window-all-closed", () => {
+  // 托盘存在时窗口只是隐藏，应用继续在后台运行；退出由托盘菜单触发。
+  if (!tray) app.quit();
+});
 app.on("before-quit", () => {
   quitting = true;
+  hideTrayMenu();
+  if (trayMenu && !trayMenu.isDestroyed()) trayMenu.destroy();
+  trayMenu = null;
+  if (tray) {
+    tray.destroy();
+    tray = null;
+  }
   stopBackend();
   // 卸载器副本退出后删除 %TEMP% 里的副本与自己的 profile。
   scheduleUninstallerCopyCleanup();

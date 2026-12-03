@@ -33,6 +33,10 @@
       "main.js",
       "preload.js",
       "frontend-server.js",
+      "tray-menu.html",
+      "tray-menu.css",
+      "tray-menu.js",
+      "tray-menu-preload.js",
       "uninstall.html",
       "uninstall.css",
       "uninstall.js",
@@ -40,6 +44,10 @@
       "package.json"
     ],
     "extraResources": [
+      {
+        "from": "assets/tray.ico",
+        "to": "assets/tray.ico"
+      },
       {
         "from": "../dist/alembic-backend",
         "to": "backend"
