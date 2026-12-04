@@ -70,7 +70,8 @@
 - 请求暴露分「常驻 / 延迟」：`ToolSpec.defer` 决定 schema 是否随请求下发；延迟工具先在系统提示词里公布名称，由 `tools_search` 返回完整 schema，再经 `deferred_tool_call` 执行（执行时按真实工具名走审批）。
 - 工具失败返回字符串 `Error: [code] message`，可选第二行提示，不抛异常。错误码为稳定的 lowercase snake_case。
 - 文件与命令工具必须经过 `tools/paths.resolve_in_workspace`；越界返回 `path_escape`。覆盖已有文件前必须读过（`read_required`），读后被外部改动返回 `stale_read`。
-- 中间件顺序固定为 retry → model limit → tool limit → 工具暴露/延迟执行 → approval（审批在最内层）。
+- 中间件顺序固定为 retry → 重复调用提醒 → 工具暴露/延迟执行 → approval → 每步并行闸门 → 按工具声明的合作式超时。并行闸门按 `MAX_PARALLEL_TOOL_CALLS`（默认 10）限制同一批工具调用，超时在最内层、只覆盖工具自身执行。单轮不设模型/工具调用次数上限，循环由模型结束或用户取消。
+- 重复调用提醒只提示不阻断：同一工具以完全相同参数连续调用时，在第 3/5/8 次（`REPEAT_TOOL_REMINDER_THRESHOLDS`）注入一条提醒。`ToolSpec.timeout` 声明单次调用的合作式预算，工具可用 `tools.context.current_tool_call_cancel()` 提前停止；未声明预算的工具不受影响。
 - 一轮对话在服务端工作线程里跑 agent，事件经 `queue.Queue` 交给主线程写 SSE。不要在生成器里直接跑 agent：审批需要工具线程阻塞等待浏览器回执。
 - 停止生成：前端先 `POST /api/sessions/{id}/cancel` 再断开 SSE；服务端置位 `threading.Event`，前台命令按进程树结束，同时停止当前会话的后台任务。`ChatSession` 在模型流的下一个分片处检查该事件；web 运行时还给模型 `_stream` 安装取消包装器，在下一分片抛出 `ModelStreamCancelled`（`BaseException`，避免被重试中间件重试），直接关闭上游 HTTP 流，而不是等 LangGraph 的模型任务跑完。已生成的部分回复会随本轮落盘并带 `alembic_stopped` 标记。切换会话只断开旧流时用 `?background=0`。
 - 上下文压缩：`ChatSession.compact()` 通过 `on_compaction` 发送 `compaction_started` / `compaction_completed` / `compaction_failed`，完成后把条数、摘要与 `after_message` 位置写入 `SessionMeta.compaction_log`；前端以独立压缩提示渲染，刷新后按位置恢复，摘要可展开查看。手动压缩接口 `/api/sessions/{id}/compact` 返回同一个 `compaction` 记录；历史条数不足保留预算时，手动压缩会保留最后一条作为尾部、压缩其余，避免“点了压缩但什么都没发生”。
@@ -106,13 +107,14 @@
 - 模式属于会话：输入框右侧的模式按钮只改当前会话，设置里的权限模式是新会话的默认值；`POST /api/chat` 可带 `permission_mode` 单轮覆盖。
 - `APPROVAL_ENABLED=false` 只去掉人工通道：模式或能力产生的询问按放行处理，显式询问规则按拒绝处理。
 - 审批选项：允许本次 / 始终允许（本会话「工具 + 对象」）/ 拒绝。授权键按对象区分，写文件两种工具共用文件键，删除、移动、复制、建目录、下载各自独立。
-- 审批、提问通道异常、超时、断流、EOF 一律按拒绝或未回答处理，不默认放行，不伪造用户回答。
-- 提问与审批的回执分别走 `POST /api/approvals/{id}` 与 `POST /api/questions/{id}`；前端只渲染结果，不把待处理按钮留在正文。
+- 审批等待没有超时：一直等到用户决定或对话流关闭；通道异常、断流、EOF 一律按拒绝处理，不默认放行。
+- 提问默认阻塞等待、无超时；`QUESTION_MODE=timed` 时前台等待默认 `QUESTION_TIMEOUT` 秒（可为 -1），超时返回 pending 而不是跳过：问题仍可回答，晚到的回答作为一条新消息进入模型。通道异常、断流按未回答处理，不伪造用户回答。
+- 提问与审批的回执分别走 `POST /api/approvals/{id}` 与 `POST /api/questions/{id}`；前端只渲染结果，不把待处理按钮留在正文。超时提问的卡片保持可回答。
 
 ## 子代理
 
 - `agent` 与 `send_message` 由 `tools/subagent.py` 暴露；任务表、前后台、取消、通知与审批路由都在 `agents/subagents/manager.py`。
-- 子代理只有一层：`agent` / `send_message` 永远从子代理工具面移除，子代理的 `ToolContext.subagents` 必须是 `None`。
+- 子代理只有一层：`agent` / `send_message` / `wait_agent` 永远从子代理工具面移除，子代理的 `ToolContext.subagents` 必须是 `None`。
 - 子代理工具面 = 父会话已启用工具 ∩ profile 工具面，再减去 `disallowedTools`；不要直接给子代理 `enabled_tools` 全量。延迟工具也要构建，由子会话自行加载 schema。
 - profile 的 `model` 与 `thinking` 是显式声明：解析不到模型或档位时必须让任务失败（`subagent_model_unavailable` / `subagent_thinking_unavailable`），不静默改用父模型或父档位。
 - 同一父会话的子代理共享一个 `ModelRequestAdmission` FIFO 队列，每个模型请求占一个槽位；新会话必须通过 `SubagentManager.admission_for(session_id)` 取队列，不要另建。
@@ -120,7 +122,7 @@
 - 子代理共享父会话的审批策略、`始终允许` 记录与权限模式；profile 只能收紧模式（`restrict_mode`），不能放宽。
 - 子代理报告必须经过 `format_handback` 的框架与逐行缩进后才交给父模型；报告是模型输出，不是用户授权。
 - 子代理会话独立存放于 `memory/subagents/<父会话>/`，不进入会话列表；不要把它写进父会话的 `messages`。
-- 前台等待可以转后台，后台完成写 `<task-notification>` 并触发一次 `internal` 续跑；`POST /api/subagents/{id}/stop` 与父轮取消都必须终止子代理内部命令。
+- 前台等待可以转后台，后台完成写 `<task-notification>` 并触发一次 `internal` 续跑；`wait_agent`（`tools/wait_agent.py`）只等待本会话收件箱里的新输入（后台完成通知等），10s–1h（默认 30s），不消费通知、不把等待转到后台。`POST /api/subagents/{id}/stop` 与父轮取消都必须终止子代理内部命令。父轮正常结束时**不能**置位父轮的取消事件：后台子代理仍持有它，误置位会让子代理在第一次工具调用后停止，表现为只有思考、没有最终报告。
 - 子代理事件只走 `subagent_started` / `subagent_progress` / `subagent_backgrounded` / `subagent_completed` / `praise` 与 `subagent` hub，不能复用父会话的 `tool_output`。
 - `praise_subagent` 是实验性、默认关闭的设置项，只在子代理 `completed` 且该条目启用时生成点评；点评以正文行显示，不写回父模型上下文。
 - 修改 profile 解析、工具面或通知格式时同步 `docs/subagents.md` 与 `tests/subagent_test.py`。
@@ -161,7 +163,7 @@
 - 业务数据与 Electron 自身 profile 分属两个目录：`%APPDATA%\Alembic` 存配置与会话，`%LOCALAPPDATA%\Alembic` 存缓存与运行日志。
 - 首次启动把仓库里的 `data/`、`memory/` 复制到数据目录；只复制、不删除。
 - 配置文件包括 `models.json`、`tools.json`、`workspace.json`、`preferences.json`、`permissions.json`、`prompts.json`、`roles.json` 与会话目录 `memory/`；角色对话单独存放在 `memory/roles/<角色 ID>/`。
-- 主要环境变量：`ALEMBIC_HOME`、`DATA_DIR`、`MEMORY_DIR`、`WORKSPACE_DIR`、`SESSION_ID`、`MODEL_NAME`、`DEEPSEEK_API_KEY`、`AGENT_ENGINE`、`ALEMBIC_TOKEN`、`WEB_HOST`/`WEB_PORT`、`CORS_ORIGINS`、`APPROVAL_TIMEOUT`、`QUESTION_TIMEOUT`。完整列表与默认值见 `README.md` 与 `config/settings.py`。
+- 主要环境变量：`ALEMBIC_HOME`、`DATA_DIR`、`MEMORY_DIR`、`WORKSPACE_DIR`、`SESSION_ID`、`MODEL_NAME`、`DEEPSEEK_API_KEY`、`AGENT_ENGINE`、`ALEMBIC_TOKEN`、`WEB_HOST`/`WEB_PORT`、`CORS_ORIGINS`、`QUESTION_MODE`、`QUESTION_TIMEOUT`、`REPEAT_TOOL_REMINDER`、`REPEAT_TOOL_REMINDER_THRESHOLDS`。完整列表与默认值见 `README.md` 与 `config/settings.py`。
 
 ## 桌面外壳与打包
 
@@ -188,5 +190,6 @@
 - `docs/packaging.md`：安装包结构、构建、安装/卸载与故障排查。
 - `docs/models.md`：上游协议（含 Responses）、模型类型、生图工具与图片事件。
 - `docs/subagents.md`：子代理类型、运行语义、事件与接口。
+- `docs/rust-core-migration.md`：Rust 核心 + TypeScript 外壳迁移计划；改核心实现语言或进程契约时同步。
 - `docs/extensions.md`：插件、MCP 与 Skills；`docs/runtimes.md`：内置运行时版本与校验。
 - 接口、工具或安装步骤变化时同步对应文档；工具清单以各模块的 `TOOL_ENTRIES` 为准，由 `tools/registry.py` 汇总，不在多处维护副本。

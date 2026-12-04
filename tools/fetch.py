@@ -32,7 +32,7 @@ import requests
 from langchain.tools import tool
 from requests.adapters import HTTPAdapter
 
-from tools.context import ToolContext
+from tools.context import ToolContext, current_tool_call_cancel
 from tools.spec import (
     FIELD_NUMBER,
     FIELD_RADIO,
@@ -783,6 +783,10 @@ def _fetch_page(target: str, policy: FetchPolicy) -> tuple[FetchedPage, Extracte
     extracted = _format_body(page.body, page.encoding, page.content_type, page.url)
     html = _decode(page.body, page.encoding)
     is_html = "html" in page.content_type or html.lstrip().lower().startswith(("<!doctype html", "<html"))
+    # 整次调用超时后不再启动渲染这一步：渲染是最慢的分支，继续只会拖住工具线程。
+    call_cancel = current_tool_call_cancel()
+    if call_cancel is not None and call_cancel.is_set():
+        return page, extracted
     if not is_html:
         return page, extracted
     if policy.render and _needs_render(html, extracted.body):
@@ -911,6 +915,9 @@ TOOL_ENTRIES: tuple[ToolSpec, ...] = (
         ),
         tool_names=("fetch_url",),
         builder=lambda config, ctx: build_fetch_tools(dict(config), ctx),
+        # 在工具自身的请求/渲染超时之上再给一个整次调用预算，防止多次重试叠加后
+        # 无限拖住这一轮（见 agents/loop_guard.py）。
+        timeout=60.0,
         capability={
             "read_only": True,
             "side_effect_scope": "network",

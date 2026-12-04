@@ -24,7 +24,8 @@ EXPLORE = "Explore"
 DEFAULT_SUBAGENT_TYPE = GENERAL_PURPOSE
 
 #: Tools that must never reach a child agent: they would allow unbounded nesting.
-NESTING_TOOLS = ("agent", "send_message")
+#: `wait_agent` waits on the parent session's inbox, which a child does not own.
+NESTING_TOOLS = ("agent", "send_message", "wait_agent")
 
 #: Read-only tool surface for the built-in Explore agent. ``run_command`` is
 #: excluded because command risk is decided per invocation, not by an AST-level

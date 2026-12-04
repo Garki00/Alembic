@@ -49,6 +49,7 @@ class RegistryTest(unittest.TestCase):
                 "ask_user_question",
                 "agent",
                 "praise_subagent",
+                "wait_agent",
                 "tools_search",
                 "run_command",
                 "sandbox_access",

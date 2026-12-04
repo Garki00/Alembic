@@ -1648,12 +1648,10 @@ def create_app(
         broker = ApprovalBroker(
             registry=app.state.approvals,
             emit=emit,
-            timeout=settings.approval_timeout,
         )
         question_broker = QuestionBroker(
             registry=app.state.questions,
             emit=emit,
-            timeout=settings.question_timeout,
         )
         gate: ApprovalGate | None = None
         prefs = preferences.get()
@@ -1794,6 +1792,7 @@ def create_app(
         threading.Thread(target=run_turn, name=f"chat-{session_id}", daemon=True).start()
 
         def event_stream():
+            completed = False
             try:
                 yield _sse(
                     "meta",
@@ -1807,12 +1806,16 @@ def create_app(
                 while True:
                     item = events.get()
                     if item is None:
+                        completed = True
                         break
                     kind, data = item
                     yield _sse(kind, data)
             finally:
-                # 客户端中途断开时，别让工具线程还挂在审批/提问上等 5 分钟
-                cancel_event.set()
+                # 只有客户端中途断开/流异常才取消本轮。正常结束不能置位：后台
+                # 子代理还持有这个事件，正常完成若置位会把它们误判为被取消，
+                # 表现为只有思考、没有最终报告。
+                if not completed:
+                    cancel_event.set()
                 question_broker.close()
                 broker.close()
 
@@ -1863,9 +1866,12 @@ def create_app(
     @app.post("/api/questions/{question_id}")
     def answer_question(question_id: str, payload: AnswerPayload):
         answer = payload.answer or ""
-        if not app.state.questions.resolve(question_id, answer):
+        outcome = app.state.questions.resolve(question_id, answer)
+        if outcome == "missing":
             raise HTTPException(404, "该提问不存在或已过期")
-        return {"ok": True}
+        # late：前台等待已超时，但问题仍然可回答；前端把这次回答作为一条新消息
+        # 交给模型，模型在下一轮看到它。
+        return {"ok": True, "late": outcome == "late"}
 
     return app
 

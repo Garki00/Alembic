@@ -78,9 +78,9 @@ background: false
 
 - **模型**：省略 `model` 时继承父轮模型；显式 `model` 必须解析成功，否则任务以 `subagent_model_unavailable` 失败。省略 `thinking` 时沿用该模型已保存的档位；显式档位不受支持时以 `subagent_thinking_unavailable` 失败，不降级运行。
 - **模型请求准入**：同一父会话的所有子代理共享一条独立的 FIFO 准入队列；并发模型请求数不超过 `MAX_CONCURRENT_SUBAGENT_MODEL_REQUESTS`（默认 2），超出的请求按到达顺序等待，等待期间会响应任务取消。
-- **工具**：子代理拿到父会话**已启用**工具与 profile 工具面的交集，再去掉委派工具；延迟工具也会构建，由子会话自己的 `tools_search` 按需加载 schema。
+- **工具**：子代理拿到父会话**已启用**工具与 profile 工具面的交集，再去掉 `agent` / `send_message` / `wait_agent`；延迟工具也会构建，由子会话自己的 `tools_search` 按需加载 schema。
 - **权限**：子代理共享父会话的审批策略、`始终允许` 记录、用户权限规则、工作区项目规则与权限模式；profile 只能把模式改得更严，不能改写规则。
-- **审批**：前台子代理的审批回执进入当前对话；后台子代理在对话轮结束后使用独立的审批条，仍通过 `POST /api/approvals/{id}` 回执，超时按拒绝处理。
+- **审批**：前台子代理的审批回执进入当前对话；后台子代理在对话轮结束后使用独立的审批条，仍通过 `POST /api/approvals/{id}` 回执；等待没有超时，子代理被取消时按拒绝处理。
 - **取消**：父轮取消会终止子代理；`POST /api/subagents/{id}/stop` 单独停止一个子代理。两者都会让子代理内部的命令按进程树结束。
 - **上下文**：子代理会话独立持久化在 `<memory>/subagents/<父会话>/`，不进入会话列表；压缩、用量与工具输出预算与主会话同一套实现。
 - **嵌套**：深度固定为 1，子代理不再注册委派工具。
@@ -89,6 +89,7 @@ background: false
 ## 前台、后台与通知
 
 - 前台调用会等待子代理完成；等待超过 `SUBAGENT_AUTO_BACKGROUND_SECONDS`（默认 90 秒）自动转为后台，并立即返回 `async_launched`。
+- `wait_agent` 等待的是本会话收件箱里的新输入（后台完成通知等），`timeout_ms` 允许 10000–3600000，默认 30000；它不消费通知，也不把等待转到后台。已有通知时立即返回 `{"timedOut": false}`，超时返回 `{"timedOut": true}`。
 - 后台完成时写入一条 `<task-notification>`，包含状态、摘要、报告与输出文件；下一次模型请求会带上它。
 - 浏览器收到 `subagent_completed` 后自动发起一次 `internal` 续跑，把通知交给父模型；如果页面已关闭，通知保留到用户下一次发消息。
 - 输出文件默认在 `<数据目录>/subagents/<父会话>/<agentId>.txt`，旁边的 `.json` 记录模型、工具面、用量与耗时。
@@ -118,8 +119,6 @@ background: false
 | --- | --- | --- |
 | `SUBAGENTS_ENABLED` | `1` | 关闭后 `agent` 工具返回 `subagents_disabled` |
 | `SUBAGENT_MAX_DEPTH` | `1` | 预留的深度上限，当前实现固定为单层 |
-| `SUBAGENT_MAX_MODEL_CALLS` | `12` | 子代理单轮模型调用上限 |
-| `SUBAGENT_MAX_TOOL_CALLS` | `30` | 子代理单轮工具调用上限 |
 | `MAX_CONCURRENT_SUBAGENT_MODEL_REQUESTS` | `2` | 同一父会话内并发的子代理模型请求上限 |
 | `SUBAGENT_AUTO_BACKGROUND_SECONDS` | `90` | 前台等待转后台的秒数，`0` 表示不自动转 |
 | `SUBAGENT_PROFILES_DIR` | `<数据目录>/agents` | 用户级 profile 目录 |

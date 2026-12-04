@@ -30,7 +30,7 @@ from pathlib import Path
 
 from langchain.tools import tool
 
-from tools.context import ToolContext
+from tools.context import ToolContext, current_tool_call_cancel
 from tools.env import build_child_env
 from tools.errors import tool_error, truncate
 from tools.paths import WorkspacePathError, display_path, resolve_in_workspace
@@ -173,7 +173,7 @@ def _run_process(
         cancelled = False
         timed_out = False
         while process.poll() is None:
-            if ctx.cancel_event is not None and ctx.cancel_event.is_set():
+            if _stopped(ctx):
                 cancelled = True
                 process.terminate()
                 break
@@ -190,6 +190,14 @@ def _run_process(
         if process.poll() is None:
             process.terminate()
         process.close()
+
+
+def _stopped(ctx: ToolContext) -> bool:
+    """Whether the turn or this tool call asked the command to stop."""
+    if ctx.cancel_event is not None and ctx.cancel_event.is_set():
+        return True
+    call_cancel = current_tool_call_cancel()
+    return call_cancel is not None and call_cancel.is_set()
 
 
 def build_shell_tools(ctx: ToolContext) -> list:
@@ -225,7 +233,7 @@ def build_shell_tools(ctx: ToolContext) -> list:
         text = (command or "").strip()
         if not text:
             return tool_error("empty_command", "command must not be empty.")
-        if ctx.cancel_event is not None and ctx.cancel_event.is_set():
+        if _stopped(ctx):
             return tool_error("cancelled", "This turn has been stopped; the command was not run.")
 
         try:

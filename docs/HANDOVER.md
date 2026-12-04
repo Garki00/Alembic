@@ -230,7 +230,10 @@ Vue fetch POST /api/chat
 ```
 
 事件：`meta` / `delta` / `thought` / `tool` / `tool_output` / `tool_result` / `approval` /
-`approval_expired` / `question` / `question_expired` / `todo` / `compacted` / `done` / `error`。
+`question` / `question_timeout` / `question_expired` / `todo` / `compacted` / `done` / `error`。
+
+`approval` 没有超时：服务端等到用户回执或对话流关闭；关闭按拒绝处理。`question` 默认阻塞，
+`QUESTION_MODE=timed` 时超时发 `question_timeout`，问题保留可回答。
 
 `tool_output` 由 `tools/shell.py` 的读取线程通过 `ctx.emit_event` 发出，前端把它追加到当前
 运行中的工具事件；最终 `tool_result` 到达后清空实时输出，避免重复。后台任务使用独立的
@@ -271,7 +274,7 @@ ReActAgent._gate_tool（tool_calling 模式则是 ApprovalMiddleware.wrap_tool_c
 
 - 只有 `risk` 为 `write` / `exec` 的工具会被拦。
 - 「始终允许」的键：`file:<路径>`（写文件两种工具共用）或 `run_command:<命令原文>`。
-- 失败关闭：提问通道异常、超时、断流、EOF 一律按拒绝。
+- 失败关闭：审批没有超时，通道异常、断流、EOF 按拒绝；提问在 timed 模式超时返回 pending，其余异常按未回答。
 - 前端审批按钮在等待回执时禁用；回执成功后卡片不再显示按钮。
 
 **审批卡片先讲人话，再给原文**：
@@ -413,8 +416,9 @@ run_command / start_process
 14. **桌面版若恢复**：Electron 里 `console.log` 必须 try/catch（打包后 EPIPE），
     `--no-sandbox` 只能来自命令行，PyInstaller 必须带 `tzdata`。
 15. **文件写/删/移动都保护工作区根与 `.git`**；删除非空目录必须显式 `recursive=True`。
-16. **提问失败关闭**：`ask_user_question` 没有通道、超时、流断开都返回 `Error:`，
-    不要伪造用户回答；网页端回答走 `POST /api/questions/{id}`。
+16. **提问失败关闭**：`ask_user_question` 没有通道、流断开都返回 `Error:`，不要伪造用户
+    回答；timed 模式超时返回 pending，问题仍可回答，晚到回答作为新消息进入模型。网页端
+    回答走 `POST /api/questions/{id}`。
 17. **工具事件走 `ctx.emit_event`**（如 `todo`），前端对未知事件应忽略；不要从工具里
     直接 import `web.*`，否则 CLI 会被网页依赖拖下水。
 18. **后台进程只能操作 `ProcessManager` 自己启动的 ID**，不接受任意 PID；停止时按进程树处理。

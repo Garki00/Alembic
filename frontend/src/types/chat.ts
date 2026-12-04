@@ -1,6 +1,6 @@
 import type { ApprovalRequest, QuestionRequest } from '../api/types'
 
-export type ApprovalStatus = 'pending' | 'once' | 'always' | 'denied' | 'expired'
+export type ApprovalStatus = 'pending' | 'once' | 'always' | 'denied'
 
 export interface ChatApproval extends ApprovalRequest {
   status: ApprovalStatus
@@ -13,6 +13,8 @@ export interface ChatQuestion extends QuestionRequest {
   status: QuestionStatus
   answer: string
   submitting: boolean
+  /** 前台等待已超时，但问题仍可回答 */
+  timedOut: boolean
 }
 
 export interface ToolCallView {

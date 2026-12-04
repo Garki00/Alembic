@@ -141,21 +141,6 @@ class ReActLoopTest(unittest.TestCase):
         self.assertEqual(result["messages"][-1].content, "echo:ok")
         self.assertIn("bad_action_input", agent.model.prompts[1][1].content)
 
-    def test_tool_call_limit(self):
-        agent = make_agent([
-            'Thought: one.\nAction: echo\nAction Input: {"text": "a"}',
-            'Thought: two.\nAction: echo\nAction Input: {"text": "b"}',
-        ], max_tool_calls=1)
-        result = agent.invoke({"messages": [HumanMessage(content="go")]})
-        self.assertIn("tool-call limit", result["messages"][-1].content)
-
-    def test_model_call_limit(self):
-        agent = make_agent([
-            'Thought: one.\nAction: echo\nAction Input: {"text": "a"}',
-        ], max_model_calls=1, max_tool_calls=10)
-        result = agent.invoke({"messages": [HumanMessage(content="go")]})
-        self.assertIn("model-call limit", result["messages"][-1].content)
-
     def test_model_retry(self):
         model = ScriptedModel([RuntimeError("boom"), "Thought: done\nFinal Answer: ok"])
         agent = ReActAgent(model, [echo], "base", model_max_retries=1)

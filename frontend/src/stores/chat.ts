@@ -38,6 +38,16 @@ interface SendOptions {
   internal?: boolean
   processId?: string
   subagentId?: string
+  /** 内部续跑时在对话里显示的提示行 */
+  note?: string
+}
+
+/** 超时后才提交的回答：作为一条新消息交给模型。 */
+interface QuestionAnswerDelivery {
+  sessionId: string
+  questionId: string
+  question: string
+  answer: string
 }
 
 /** A finished background subagent waiting for its continuation turn. */
@@ -440,6 +450,7 @@ export const useChatStore = defineStore('chat', {
     todos: [] as TodoItem[],
     pendingContinuations: [] as ProcessInfo[],
     pendingSubagentContinuations: [] as SubagentContinuation[],
+    pendingQuestionAnswers: [] as QuestionAnswerDelivery[],
     pendingPraise: [] as string[],
     // 正在流式输出的会话（全局同时只允许一个）
     runningSessionId: null as string | null,
@@ -511,6 +522,7 @@ export const useChatStore = defineStore('chat', {
       this.todos = []
       this.pendingContinuations = []
       this.pendingSubagentContinuations = []
+      this.pendingQuestionAnswers = []
       this.pendingPraise = []
       this.bump()
     },
@@ -563,6 +575,7 @@ export const useChatStore = defineStore('chat', {
       }
       this.pendingContinuations = []
       this.pendingSubagentContinuations = []
+      this.pendingQuestionAnswers = []
       this.pendingPraise = []
       abortController?.abort()
     },
@@ -579,6 +592,7 @@ export const useChatStore = defineStore('chat', {
       }
       this.pendingContinuations = []
       this.pendingSubagentContinuations = []
+      this.pendingQuestionAnswers = []
       this.pendingPraise = []
       abortController?.abort()
     },
@@ -685,8 +699,9 @@ export const useChatStore = defineStore('chat', {
         this.setContext(data.tokens, data.max_tokens)
         this.setUsage(data.usage)
         this.pendingContinuations = []
-      this.pendingSubagentContinuations = []
-      this.pendingPraise = []
+        this.pendingSubagentContinuations = []
+        this.pendingQuestionAnswers = []
+        this.pendingPraise = []
         try {
           const todos = await api<TodosData>(
             `/api/sessions/${encodeURIComponent(sessionId)}/todos`,
@@ -707,7 +722,10 @@ export const useChatStore = defineStore('chat', {
         this.bump()
         throw error
       }
-      if (this.sessionId === sessionId) this.bump()
+      if (this.sessionId === sessionId) {
+        this.bump()
+        if (!this.streaming && !this.runningSessionId) void this.drainQuestionAnswers()
+      }
     },
 
     /** 切换当前会话的权限模式；同一会话后续消息沿用该选择。 */
@@ -739,6 +757,7 @@ export const useChatStore = defineStore('chat', {
       this.todos = []
       this.pendingContinuations = []
       this.pendingSubagentContinuations = []
+      this.pendingQuestionAnswers = []
       this.pendingPraise = []
       this.bump()
     },
@@ -922,7 +941,9 @@ export const useChatStore = defineStore('chat', {
         this.messages.push({
           kind: 'note',
           id: newId('note'),
-          text: options.subagentId ? '子代理已完成，继续处理…' : '后台任务已完成，继续处理…',
+          text:
+            options.note
+            || (options.subagentId ? '子代理已完成，继续处理…' : '后台任务已完成，继续处理…'),
         })
       } else {
         this.messages.push({
@@ -1239,16 +1260,6 @@ export const useChatStore = defineStore('chat', {
                 this.bump()
                 break
               }
-              case 'approval_expired': {
-                const id = String(data.id || '')
-                const approval = assistant.approvals.find((item) => item.id === id)
-                if (approval) {
-                  approval.status = 'expired'
-                  if (streamSessionId) this.syncStatus(streamSessionId)
-                  this.bump()
-                }
-                break
-              }
               case 'question': {
                 const request = data as unknown as QuestionRequest
                 assistant.questions.push({
@@ -1257,9 +1268,20 @@ export const useChatStore = defineStore('chat', {
                   status: 'pending',
                   answer: '',
                   submitting: false,
+                  timedOut: false,
                 })
                 if (streamSessionId) this.syncStatus(streamSessionId)
                 this.bump()
+                break
+              }
+              case 'question_timeout': {
+                const id = String(data.id || '')
+                const question = assistant.questions.find((item) => item.id === id)
+                if (question) {
+                  // 超时不作废：卡片保持可回答，回答后作为一条新消息交给模型。
+                  question.timedOut = true
+                  this.bump()
+                }
                 break
               }
               case 'question_expired': {
@@ -1398,6 +1420,7 @@ export const useChatStore = defineStore('chat', {
             window.setTimeout(() => {
               void this.drainContinuations()
               void this.drainSubagentContinuations()
+              void this.drainQuestionAnswers()
             }, 0)
           }
         }
@@ -1504,6 +1527,38 @@ export const useChatStore = defineStore('chat', {
       })
     },
 
+    /** 超时问题保留可回答；回答后作为内部续跑的一条新消息交给模型。 */
+    queueQuestionAnswer(question: ChatQuestion, answer: string): void {
+      const sessionId = this.sessionId
+      if (!sessionId) return
+      this.pendingQuestionAnswers.push({
+        sessionId,
+        questionId: question.id,
+        question: question.question,
+        answer,
+      })
+      if (!this.streaming && !this.runningSessionId) void this.drainQuestionAnswers()
+    },
+
+    async drainQuestionAnswers(): Promise<void> {
+      if (this.streaming || this.runningSessionId) return
+      const index = this.pendingQuestionAnswers.findIndex(
+        (item) => item.sessionId === this.sessionId,
+      )
+      if (index < 0) return
+      const [item] = this.pendingQuestionAnswers.splice(index, 1)
+      const text = [
+        `Late answer to pending question ${item.questionId}.`,
+        `Question: ${item.question}`,
+        `Answer: ${item.answer}`,
+      ].join('\n')
+      await this.send(text, undefined, {
+        internal: true,
+        note: '已补充提问回答，继续处理…',
+      })
+      void this.drainQuestionAnswers()
+    },
+
     async stopSubagent(agentId: string): Promise<void> {
       const ui = useUiStore()
       try {
@@ -1605,12 +1660,16 @@ export const useChatStore = defineStore('chat', {
       const ui = useUiStore()
       question.submitting = true
       try {
-        await api(`/api/questions/${encodeURIComponent(question.id)}`, {
-          method: 'POST',
-          body: { answer },
-        })
+        const result = await api<{ late?: boolean }>(
+          `/api/questions/${encodeURIComponent(question.id)}`,
+          {
+            method: 'POST',
+            body: { answer },
+          },
+        )
         question.answer = answer
         question.status = 'answered'
+        if (result.late) this.queueQuestionAnswer(question, answer)
         if (this.sessionId) this.syncStatus(this.sessionId)
       } catch (error) {
         ui.showToast(errorMessage(error), true)

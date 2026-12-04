@@ -9,7 +9,8 @@ plus ``threading.Event`` connects the two sides:
   emits an ``approval`` event to the SSE queue, and blocks on the event.
 - The browser submits ``POST /api/approvals/{id}``, which calls
   :meth:`ApprovalRegistry.resolve`, stores the decision, and wakes the thread.
-- A timeout or a closed stream is treated as a denial, so the tool does not run.
+- The wait has no deadline: it ends when the user decides or the conversation
+  stream closes, and a closed stream is treated as a denial so the tool does not run.
 """
 
 from __future__ import annotations
@@ -70,7 +71,6 @@ class ApprovalBroker:
     Args:
         registry: Global pending table used by HTTP endpoints to find the waiter.
         emit: Callback that pushes ``(event_name, data)`` to the SSE queue.
-        timeout: Seconds to wait for a decision; a timeout is treated as a denial.
     """
 
     def __init__(
@@ -78,17 +78,15 @@ class ApprovalBroker:
         *,
         registry: ApprovalRegistry,
         emit: Callable[[str, dict], None],
-        timeout: float = 300.0,
     ) -> None:
         self.registry = registry
         self.emit = emit
-        self.timeout = max(1.0, float(timeout))
         self._ids: set[str] = set()
         self._lock = threading.Lock()
         self._closed = False
 
     def ask(self, request: ApprovalRequest) -> Decision:
-        """Block until a decision arrives; all error paths return deny rather than allowing the tool."""
+        """Block until a decision arrives; a closed channel returns deny rather than allowing the tool."""
         with self._lock:
             if self._closed:
                 return "deny"
@@ -97,12 +95,8 @@ class ApprovalBroker:
 
         self.emit("approval", request.as_event())
 
-        if not pending.event.wait(self.timeout):
-            self.registry.discard(request.id)
-            with self._lock:
-                self._ids.discard(request.id)
-            self.emit("approval_expired", {"id": request.id, "tool": request.tool})
-            return "deny"
+        # 审批没有时间上限：一直等到用户作答或本轮对话流关闭。
+        pending.event.wait()
 
         with self._lock:
             self._ids.discard(request.id)

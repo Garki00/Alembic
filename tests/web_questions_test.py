@@ -23,8 +23,9 @@ def make_tempdir() -> Path:
 
 
 class QuestionStubAgent:
-    def __init__(self, asker) -> None:
+    def __init__(self, asker, timeout=None) -> None:
         self.asker = asker
+        self.timeout = timeout
 
     def stream(self, payload, stream_mode=None):
         messages = list(payload["messages"])
@@ -34,6 +35,7 @@ class QuestionStubAgent:
             options=("A", "B"),
             allow_free_text=True,
             session_id="q1",
+            timeout=self.timeout,
         )
         answer = self.asker(question) if self.asker else None
         yield ("messages", (AIMessageChunk(content="收到"), None))
@@ -44,9 +46,12 @@ class WebQuestionTest(unittest.TestCase):
     def setUp(self):
         self.tmp = make_tempdir()
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.question_timeout = None
 
         def factory(model_cfg, enabled_tools, workspace, **kwargs):
-            return QuestionStubAgent(kwargs.get("asker")), None
+            return QuestionStubAgent(
+                kwargs.get("asker"), timeout=self.question_timeout
+            ), None
 
         self.app = create_app(
             data_dir=self.tmp / "data",
@@ -88,6 +93,31 @@ class WebQuestionTest(unittest.TestCase):
         self.assertIn("done", kinds)
         self.assertTrue(question.get("id"))
         self.assertIn("回答：B", done.get("text", ""))
+
+    def test_timed_question_reports_timeout_and_accepts_a_late_answer(self):
+        self.question_timeout = 0.05
+        kinds: list[str] = []
+        timeout_event: dict = {}
+        question_id = ""
+        with self.client.stream(
+            "POST", "/api/chat", json={"session_id": "q1", "message": "帮我选"}
+        ) as response:
+            self.assertEqual(response.status_code, 200)
+            for event, data in _iter_events(response):
+                kinds.append(event)
+                if event == "question":
+                    question_id = data["id"]
+                    self.assertTrue(data["timed"])
+                elif event == "question_timeout":
+                    timeout_event = data
+
+        self.assertIn("question_timeout", kinds)
+        self.assertTrue(timeout_event["late"])
+        answered = self.client.post(
+            f"/api/questions/{question_id}", json={"answer": "B"}
+        )
+        self.assertEqual(answered.status_code, 200)
+        self.assertTrue(answered.json()["late"])
 
     def test_answer_unknown_question_returns_404(self):
         response = self.client.post("/api/questions/no-such-id", json={"answer": "x"})

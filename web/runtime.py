@@ -225,8 +225,6 @@ def build_runtime(
             basic_names=[name for name in visible if name not in exposure.controls],
             extended_names=sorted(exposure.deferred),
             meta_names=sorted(exposure.controls),
-            max_model_calls=settings.max_model_calls,
-            max_tool_calls=settings.max_tool_calls,
             model_max_retries=settings.model_max_retries,
             max_output_chars=settings.max_tool_output_chars,
         )

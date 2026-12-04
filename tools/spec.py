@@ -150,6 +150,9 @@ class ToolSpec:
         aliases: Extra model-visible names accepted for the same tool.
         search_hint: Extra words used by tool search, in addition to the name,
             label, description, and UI fields.
+        timeout: Cooperative time budget in seconds for one call of this tool's
+            tools; ``None`` leaves the call without a declared deadline. The tool
+            may poll ``tools.context.current_tool_call_cancel()`` to stop early.
     """
 
     name: str
@@ -168,6 +171,7 @@ class ToolSpec:
     always_load: bool = False
     aliases: tuple[str, ...] = ()
     search_hint: str = ""
+    timeout: float | None = None
 
 
 def single_tool(builder: Builder, name: str) -> Builder:

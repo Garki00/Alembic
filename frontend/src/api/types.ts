@@ -444,6 +444,8 @@ export interface QuestionRequest {
   question: string
   options: string[]
   allow_free_text: boolean
+  /** The question was asked with a foreground deadline; a timeout keeps it answerable. */
+  timed?: boolean
 }
 
 export type TodoStatus = 'pending' | 'in_progress' | 'completed'

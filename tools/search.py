@@ -574,6 +574,8 @@ TOOL_ENTRIES: tuple[ToolSpec, ...] = (
         ),
         tool_names=("web_search",),
         builder=lambda config, ctx: build_search_tools(dict(config), ctx),
+        # 供应商回退可能依次尝试多个服务；整次调用保留一个上限（见 agents/loop_guard.py）。
+        timeout=45.0,
         capability={
             "read_only": True,
             "side_effect_scope": "network",

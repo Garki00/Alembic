@@ -27,6 +27,10 @@ function submit(value: string): void {
     </div>
     <div class="question-text">{{ question.question }}</div>
 
+    <div v-if="question.timedOut && !resolved" class="question-result">
+      等待超时，仍可回答
+    </div>
+
     <template v-if="!resolved">
       <div v-if="question.options.length" class="question-options">
         <button
@@ -63,7 +67,7 @@ function submit(value: string): void {
       已回答：{{ question.answer || '（空）' }}
     </div>
     <div v-else class="question-result">
-      等待超时，已跳过
+      提问未回答
     </div>
   </div>
 </template>

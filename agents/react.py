@@ -214,8 +214,6 @@ class ReActAgent:
         tools: LangChain ``BaseTool`` instances.
         system_prompt: English base prompt (workspace boundary, tool rules).
         approval: optional approval gate; write/exec tools are gated here.
-        max_model_calls: model calls allowed in one turn.
-        max_tool_calls: tool executions allowed in one turn.
         model_max_retries: retries for transient model failures.
         max_output_chars: observation budget passed back to the model.
         max_protocol_errors: malformed steps tolerated before giving up.
@@ -239,8 +237,6 @@ class ReActAgent:
         extended_names: Sequence[str] = (),
         meta_names: Sequence[str] = (),
         deferred_names: Sequence[str] = (),
-        max_model_calls: int = 8,
-        max_tool_calls: int = 15,
         model_max_retries: int = 2,
         max_output_chars: int = 20000,
         max_protocol_errors: int = 2,
@@ -272,8 +268,6 @@ class ReActAgent:
             activation is not None
             and (self.basic_names or self.extended_names or self.meta_names)
         )
-        self.max_model_calls = max(1, int(max_model_calls))
-        self.max_tool_calls = max(1, int(max_tool_calls))
         self.model_max_retries = max(0, int(model_max_retries))
         self.max_output_chars = max(1000, int(max_output_chars))
         self.max_protocol_errors = max(0, int(max_protocol_errors))
@@ -330,10 +324,13 @@ class ReActAgent:
         )
         history = format_history(history_messages)
         scratchpad = ""
-        tool_calls = 0
         protocol_errors = 0
+        step = 0
 
-        for _step in range(self.max_model_calls):
+        # The loop has no step budget: the model ends it with a Final Answer, and
+        # the caller can stop it through its cancellation channel.
+        while True:
+            step += 1
             prompt = build_react_prompt(
                 tools=self._visible_tools(),
                 history=history,
@@ -349,7 +346,7 @@ class ReActAgent:
                 return
 
             text = self._text_of(response).strip()
-            logger.debug("ReAct step %s raw output: %s", _step, text)
+            logger.debug("ReAct step %s raw output: %s", step, text)
             if not text:
                 yield from self._finish(messages, "The model returned an empty response.", emit)
                 return
@@ -493,16 +490,7 @@ class ReActAgent:
                     continue
                 exec_tool, exec_name, exec_args = resolved, inner_name, inner_input
 
-            tool_calls += 1
-            if tool_calls > self.max_tool_calls:
-                final = (
-                    "I stopped because the tool-call limit was reached. "
-                    "Please narrow the request or continue in a new turn."
-                )
-                yield from self._finish(messages, final, emit)
-                return
-
-            call_id = f"call_{_step}_{uuid4().hex[:6]}"
+            call_id = f"call_{step}_{uuid4().hex[:6]}"
             call = {"name": name, "args": args, "id": call_id}
             messages.append(AIMessage(content=thought, tool_calls=[call]))
             if emit:

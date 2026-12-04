@@ -217,6 +217,10 @@ class SubagentService:
         """Return tasks owned by the current parent session."""
         return self._manager.list_tasks(self._ctx.session_id)
 
+    def wait_for_input(self, timeout: float) -> bool:
+        """Wait for pending inbox input; returns False when the wait timed out."""
+        return self._manager.wait_for_input(self._ctx.session_id, timeout, self._ctx.cancel_event)
+
     def profiles(self) -> list[AgentProfile]:
         """Return the profile set visible to this turn."""
         return load_profiles(
@@ -259,6 +263,7 @@ class SubagentManager:
         self._session_factory = session_factory
         self._tasks: dict[str, SubagentTask] = {}
         self._notifications: dict[str, list[tuple[str, str]]] = {}
+        self._inbox_events: dict[str, threading.Event] = {}
         self._lock = threading.Lock()
         self._admissions: dict[str, ModelRequestAdmission] = {}
         self._admission_lock = threading.Lock()
@@ -425,6 +430,45 @@ class SubagentManager:
         with self._lock:
             task = self._tasks.get(agent_id)
             return bool(task and task.parent_session_id == session_id and task.notified)
+
+    def has_pending_input(self, session_id: str) -> bool:
+        """Whether the session's inbox already holds input the model has not seen."""
+        with self._lock:
+            return bool(self._notifications.get(session_id))
+
+    def wait_for_input(
+        self,
+        session_id: str,
+        timeout: float,
+        cancel_event: Any = None,
+    ) -> bool:
+        """Wait for inbox input without consuming it.
+
+        Input arrives when a background child finishes; the notification stays
+        queued for the next turn. Returns False when the timeout elapses or the
+        caller cancels, so the wait never outlives its turn.
+        """
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        event = self._inbox_event(session_id)
+        while True:
+            if self.has_pending_input(session_id):
+                return True
+            if cancel_event is not None and cancel_event.is_set():
+                return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            # Clear before waiting so the next arrival wakes this wait; the
+            # bounded wait re-checks in case a notification landed in between.
+            event.clear()
+            event.wait(min(remaining, 0.25))
+
+    def _inbox_event(self, session_id: str) -> threading.Event:
+        with self._lock:
+            return self._inbox_events.setdefault(session_id, threading.Event())
+
+    def _signal_inbox(self, session_id: str) -> None:
+        self._inbox_event(session_id).set()
 
     def stop(self, agent_id: str, *, initiator: str = "user") -> bool:
         """Request cancellation; returns False when the task is unknown or terminal."""
@@ -915,9 +959,12 @@ class SubagentManager:
                 "agent_id": task.id,
             },
         )
-        if not pending.event.wait(settings.approval_timeout):
-            self.approval_registry.discard(request.id)
-            return "deny"
+        # 审批没有时间上限：一直等到用户作答或这个子代理被取消。取消时按拒绝处理，
+        # 不能让后台线程永远挂在已结束的子代理上。
+        while not pending.event.wait(0.25):
+            if task.cancel.is_set():
+                self.approval_registry.discard(request.id)
+                return "deny"
         return pending.decision or "deny"
 
     def _child_asker(self, task: SubagentTask, ctx: LaunchContext):
@@ -1091,6 +1138,7 @@ class SubagentManager:
                 queue = self._notifications.setdefault(task.parent_session_id, [])
                 queue.append((task.id, text))
                 del queue[:-_NOTIFICATION_LIMIT]
+            self._signal_inbox(task.parent_session_id)
         logger.info(
             "子代理结束 id=%s status=%s tool_uses=%s duration_ms=%s",
             task.id,

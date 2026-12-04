@@ -130,6 +130,38 @@ class ProcessViewApiTest(unittest.TestCase):
         self.sandbox = FakeSandbox()
         self.policy = SandboxPolicy(workspace=self.workspace)
 
+    def test_normal_chat_completion_does_not_cancel_background_work(self):
+        """A completed parent turn must not set the event background subagents hold."""
+        self.client.post("/api/providers", json={
+            "provider": "openai",
+            "name": "test",
+            "base_url": "https://example.test/v1",
+            "api_key": "sk-test",
+            "models": [{"model": "test-model", "name": "Test", "thinking": "high"}],
+        })
+
+        recorded = []
+
+        class TrackingCancels(dict):
+            def __setitem__(self, key, value):
+                recorded.append(value)
+                super().__setitem__(key, value)
+
+        original = self.app.state.cancels
+        self.app.state.cancels = TrackingCancels()
+        try:
+            response = self.client.post("/api/chat", json={
+                "session_id": "s-cancel",
+                "workspace_id": self.workspace_id,
+                "message": "hello",
+            })
+        finally:
+            self.app.state.cancels = original
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(recorded)
+        self.assertFalse(recorded[-1].is_set())
+
     def test_process_list_detail_and_stop(self):
         record = self.app.state.processes.start(
             f'"{sys.executable}" -c "import time; time.sleep(10)"',

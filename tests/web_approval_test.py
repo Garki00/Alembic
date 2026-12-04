@@ -42,11 +42,10 @@ class BrokerTest(unittest.TestCase):
         self.registry = ApprovalRegistry()
         self.events: list[tuple[str, dict]] = []
 
-    def broker(self, timeout: float = 5.0) -> ApprovalBroker:
+    def broker(self) -> ApprovalBroker:
         return ApprovalBroker(
             registry=self.registry,
             emit=lambda kind, data: self.events.append((kind, data)),
-            timeout=timeout,
         )
 
     def test_ask_blocks_until_resolved(self):
@@ -67,14 +66,24 @@ class BrokerTest(unittest.TestCase):
         thread.join(2)
         self.assertEqual(results, ["always"])
 
-    def test_timeout_denies_and_emits_expiry(self):
-        broker = self.broker(timeout=0.05)
-        self.assertEqual(broker.ask(make_request()), "deny")
-        self.assertEqual([kind for kind, _ in self.events], ["approval", "approval_expired"])
-        self.assertEqual(len(self.registry), 0)
+    def test_wait_has_no_deadline(self):
+        broker = self.broker()
+        results: list[str] = []
+        thread = threading.Thread(target=lambda: results.append(broker.ask(make_request())))
+        thread.start()
+        deadline = time.monotonic() + 2
+        while not len(self.registry) and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+        time.sleep(0.3)
+        self.assertTrue(thread.is_alive())
+        self.assertEqual([kind for kind, _ in self.events], ["approval"])
+        self.registry.resolve("req-1", "once")
+        thread.join(2)
+        self.assertEqual(results, ["once"])
 
     def test_close_unblocks_pending(self):
-        broker = self.broker(timeout=5)
+        broker = self.broker()
         results: list[str] = []
         thread = threading.Thread(target=lambda: results.append(broker.ask(make_request())))
         thread.start()

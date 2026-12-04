@@ -83,8 +83,6 @@ function approvalResult(approval: ChatApproval): string {
       return '已允许本次'
     case 'denied':
       return '已拒绝，工具未执行'
-    case 'expired':
-      return '等待超时，已按拒绝处理'
     default:
       return ''
   }
@@ -92,7 +90,7 @@ function approvalResult(approval: ChatApproval): string {
 
 function questionResult(question: ChatQuestion): string {
   if (question.status === 'answered') return `已回答：${question.answer || '（空）'}`
-  if (question.status === 'expired') return '提问超时，已跳过'
+  if (question.status === 'expired') return '提问未回答'
   return ''
 }
 

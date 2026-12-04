@@ -452,7 +452,7 @@ Final Answer: ...
 ### 5.7 任务清单与提问
 
 - `todo_write(todos)`：整体更新本会话的任务清单，状态为 `pending` / `in_progress` / `completed`，最多 50 条。同一时间只允许一条 `in_progress`。网页端在对话顶部显示进度，刷新后从 `/api/sessions/{id}/todos` 恢复。
-- `ask_user_question(question, options, allow_free_text=True)`：需要用户补充信息或做选择时阻塞等待。网页端出现问答卡片（选项按钮 + 文本框），命令行在终端提示；最多 6 个选项。超时或流断开返回 `question_timeout` / `question_cancelled`，不会假装已回答。
+- `ask_user_question(question, options, allow_free_text=True)`：需要用户补充信息或做选择时阻塞等待，默认没有超时。网页端出现问答卡片（选项按钮 + 文本框），命令行在终端提示；最多 6 个选项。`QUESTION_MODE=timed` 时多一个 `timeout` 参数（默认取 `QUESTION_TIMEOUT`，`-1` 表示无限）：超时返回 pending，卡片仍可回答，晚到的回答作为一条新消息交给模型；流断开返回 `question_cancelled`，不会假装已回答。
 
 ### 5.8 时间与时区
 
@@ -656,8 +656,8 @@ Error: [read_required] 写入前必须先读取 a.txt 的现有内容。
 
 ### 6.5 超时与失败关闭
 
-- 等待审批超过 `APPROVAL_TIMEOUT` 秒按拒绝处理，默认 600 秒。
-- 等待提问超过 `QUESTION_TIMEOUT` 秒返回未回答，默认 600 秒。
+- 审批等待没有超时：一直等到用户决定或对话流关闭；关闭时按拒绝收尾。
+- 提问默认阻塞、没有超时；`QUESTION_MODE=timed` 时前台等待 `QUESTION_TIMEOUT` 秒（默认 120），超时返回 pending，问题仍可回答，晚到的回答作为一条新消息进入模型。
 - 客户端中途断开时，正在等待的审批立即按拒绝收尾，提问返回取消，不把工具线程挂在后台。
 - 审批通道出错（异常、EOF、无人值守）一律视为拒绝，绝不默认放行。
 - `APPROVAL_ENABLED=0` 只关闭弹审批；只读边界与高危命令策略仍然生效。
@@ -762,13 +762,13 @@ Error: [read_required] 写入前必须先读取 a.txt 的现有内容。
 | `OVERFLOW_RETAIN_MESSAGES` | `4` | 溢出恢复时保留的最近消息数 |
 | `MAX_TOOL_OUTPUT_TOKENS` | `12000` | 单条工具输出写入历史的预算 |
 | `MAX_TOOL_OUTPUT_CHARS` | `48000` | 单个工具返回的字符上限（超出截断并标注）；`read_file` 改由 256 KiB 与 token 预算约束 |
-| `EXECUTION_MODE` | `adaptive` | `conservative` / `adaptive` / `aggressive`，决定默认调用上限 |
-| `MAX_MODEL_CALLS` | `20` | 单轮模型调用上限；保守 8 / 自适应 20 / 激进 40 |
-| `MAX_TOOL_CALLS` | `50` | 单轮工具调用上限；保守 15 / 自适应 50 / 激进 100 |
+| `MAX_PARALLEL_TOOL_CALLS` | `10` | 同一批工具调用的并行上限（不限制一轮总调用次数） |
+| `REPEAT_TOOL_REMINDER` | `1` | 重复调用提醒开关；只提示，不阻断 |
+| `REPEAT_TOOL_REMINDER_THRESHOLDS` | `3,5,8` | 连续相同调用的提醒次数 |
 | `MODEL_MAX_RETRIES` | `3` | 模型调用失败重试次数 |
 | `APPROVAL_ENABLED` | `1` | 设为 `0` 关闭弹审批（命令策略仍生效） |
-| `APPROVAL_TIMEOUT` | `600` | 等待人确认的秒数，超时按拒绝处理 |
-| `QUESTION_TIMEOUT` | `600` | `ask_user_question` 等待回答的秒数 |
+| `QUESTION_MODE` | `blocking` | `blocking` 无超时；`timed` 前台超时后返回 pending |
+| `QUESTION_TIMEOUT` | `120` | `timed` 模式的默认前台等待秒数；单次调用可用 `timeout` 覆盖，`-1` 表示无限 |
 | `COMMAND_TIMEOUT` | `300` | `run_command` 默认超时（秒） |
 | `WEB_HOST` / `WEB_PORT` | `127.0.0.1` / `8000` | 后端监听地址 |
 | `FRONTEND_URL` | `http://127.0.0.1:5173` | 前端开发地址（日志与 `/` 返回里展示） |

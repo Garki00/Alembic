@@ -13,9 +13,7 @@ from pathlib import Path
 from langchain.agents import create_agent
 from langchain.agents.middleware import (
     AgentMiddleware,
-    ModelCallLimitMiddleware,
     ModelRetryMiddleware,
-    ToolCallLimitMiddleware,
 )
 from langchain_deepseek import ChatDeepSeek
 
@@ -32,7 +30,7 @@ from tools.catalog import (
 )
 from tools.context import SessionRef, ToolContext
 from tools.images import vision_from_model
-from tools.registry import build_tools
+from tools.registry import build_tools, tool_timeouts
 
 from agents.approval import (
     DEFAULT_PERMISSION_MODE,
@@ -40,6 +38,11 @@ from agents.approval import (
     ApprovalPolicy,
     console_asker,
     normalize_permission_mode,
+)
+from agents.loop_guard import (
+    ParallelToolGateMiddleware,
+    RepeatToolReminderMiddleware,
+    ToolTimeoutMiddleware,
 )
 from config.permission_rules import PermissionRulesStore, PermissionRuleset, load_project_rules
 from agents.compaction import PrefixSummarizer
@@ -198,29 +201,36 @@ def build_middleware(
     """Runtime guard middleware:
 
     - retry failed model calls automatically (network jitter, rate limits);
-    - cap model calls per turn so the agent cannot loop forever;
-    - cap tool calls per turn; excess calls are blocked instead of piling up in the context;
+    - remind the model when it repeats one call with identical arguments (advisory only);
     - control request exposure and route deferred execution;
-    - approval, as the innermost layer, so call limits and exposure block first and a human is asked last.
+    - approval, so a human decision sits inside the model call;
+    - the per-step parallel gate, then the cooperative timeout a tool declares as
+      the innermost layer: the budget covers the tool's own execution, not the
+      time a person spends deciding or waiting for a parallel slot.
+
+    There is no per-turn call budget: the loop ends when the model stops calling
+    tools or when the user cancels.
     """
 
     middleware: list[AgentMiddleware] = [
         ModelRetryMiddleware(max_retries=settings.model_max_retries),
-        ModelCallLimitMiddleware(
-            run_limit=settings.max_model_calls,
-            exit_behavior="end",
-        ),
-        ToolCallLimitMiddleware(
-            run_limit=settings.max_tool_calls,
-            exit_behavior="continue",
-        ),
     ]
+    if settings.repeat_tool_reminder:
+        middleware.append(
+            RepeatToolReminderMiddleware(tuple(settings.repeat_reminder_thresholds))
+        )
     if exposure is not None:
         middleware.append(exposure)
     if approval is not None:
         from agents.approval import ApprovalMiddleware
 
         middleware.append(ApprovalMiddleware(approval))
+    middleware.append(
+        ParallelToolGateMiddleware(
+            settings.max_parallel_tool_calls if settings.enable_parallel_tool_calls else 1
+        )
+    )
+    middleware.append(ToolTimeoutMiddleware(tool_timeouts()))
     return middleware
 
 
@@ -355,8 +365,6 @@ def assemble_agent(
             basic_names=[name for name in exposure.visible if name not in exposure.controls],
             extended_names=sorted(exposure.deferred),
             meta_names=sorted(exposure.controls),
-            max_model_calls=settings.max_model_calls,
-            max_tool_calls=settings.max_tool_calls,
             model_max_retries=settings.model_max_retries,
             max_output_chars=settings.max_tool_output_chars,
         )

@@ -2,9 +2,9 @@
 """Build and drive one child agent.
 
 The child runs the same engine as its parent (native tool calling by default, the
-text ReAct loop when configured), with its own session history, reduced tool
-surface, and tighter call limits. Compaction uses the same prefix-replay
-summarizer so a child turn keeps provider cache behaviour intact.
+text ReAct loop when configured), with its own session history and a reduced tool
+surface. Compaction uses the same prefix-replay summarizer so a child turn keeps
+provider cache behaviour intact.
 """
 
 from __future__ import annotations
@@ -15,15 +15,16 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from langchain.agents import create_agent
-from langchain.agents.middleware import (
-    ModelCallLimitMiddleware,
-    ModelRetryMiddleware,
-    ToolCallLimitMiddleware,
-)
+from langchain.agents.middleware import ModelRetryMiddleware
 
 from agents.approval import ApprovalGate, ApprovalMiddleware
 from agents.compaction import PrefixSummarizer
 from agents.context import ChatSession, SessionStore
+from agents.loop_guard import (
+    ParallelToolGateMiddleware,
+    RepeatToolReminderMiddleware,
+    ToolTimeoutMiddleware,
+)
 from agents.react import ReActAgent
 from agents.subagents.admission import ModelAdmissionMiddleware, ModelRequestAdmission
 from config.settings import settings
@@ -35,7 +36,7 @@ from tools.catalog import (
     resolve_exposure,
     turn_disallowed_tools,
 )
-from tools.registry import build_tools
+from tools.registry import build_tools, tool_timeouts
 
 logger = logging.getLogger(__name__)
 
@@ -178,8 +179,6 @@ def build_child_agent(
     tools: Sequence[Any],
     system_prompt: str,
     approval: ApprovalGate | None,
-    max_model_calls: int | None = None,
-    max_tool_calls: int | None = None,
     engine: str | None = None,
     admission: ModelRequestAdmission | None = None,
     admission_cancel: Any = None,
@@ -195,8 +194,6 @@ def build_child_agent(
         tools: Pre-filtered tool instances for the child.
         system_prompt: Fully composed child system prompt.
         approval: Approval gate; the caller supplies a child-scoped dispatcher.
-        max_model_calls: Per-run model call budget.
-        max_tool_calls: Per-run tool call budget.
         engine: ``tool_calling`` or ``react``; defaults to the runtime setting.
         admission: Optional per-parent-session model request gate.
         admission_cancel: Cancellation event observed while waiting for a slot.
@@ -210,8 +207,6 @@ def build_child_agent(
     """
     resolved_engine = (engine or settings.agent_engine).strip().lower()
     model_tools = list(tools)
-    model_limit = int(max_model_calls or settings.subagent_max_model_calls)
-    tool_limit = int(max_tool_calls or settings.subagent_max_tool_calls)
     if exposure is None:
         exposure = resolve_exposure(
             contracts or build_contracts(model_tools),
@@ -232,8 +227,6 @@ def build_child_agent(
             basic_names=[name for name in exposure.visible if name not in exposure.controls],
             extended_names=sorted(exposure.deferred),
             meta_names=sorted(exposure.controls),
-            max_model_calls=model_limit,
-            max_tool_calls=tool_limit,
             model_max_retries=settings.model_max_retries,
             max_output_chars=settings.max_tool_output_chars,
             admission=admission,
@@ -254,23 +247,29 @@ def build_child_agent(
     from agents.tool_exposure import ToolExposureMiddleware
 
     middleware = [ModelRetryMiddleware(max_retries=settings.model_max_retries)]
+    if settings.repeat_tool_reminder:
+        middleware.append(
+            RepeatToolReminderMiddleware(tuple(settings.repeat_reminder_thresholds))
+        )
     if admission is not None:
         middleware.append(ModelAdmissionMiddleware(admission, admission_cancel))
-    middleware.extend(
-        [
-            ModelCallLimitMiddleware(run_limit=model_limit, exit_behavior="end"),
-            ToolCallLimitMiddleware(run_limit=tool_limit, exit_behavior="continue"),
-            ToolExposureMiddleware(
-                contracts=contracts or build_contracts(model_tools),
-                exposure=exposure,
-                activation=activation,
-                tools=model_tools,
-                turn_disallowed=turn_disallowed,
-            ),
-        ]
+    middleware.append(
+        ToolExposureMiddleware(
+            contracts=contracts or build_contracts(model_tools),
+            exposure=exposure,
+            activation=activation,
+            tools=model_tools,
+            turn_disallowed=turn_disallowed,
+        )
     )
     if approval is not None:
         middleware.append(ApprovalMiddleware(approval))
+    middleware.append(
+        ParallelToolGateMiddleware(
+            settings.max_parallel_tool_calls if settings.enable_parallel_tool_calls else 1
+        )
+    )
+    middleware.append(ToolTimeoutMiddleware(tool_timeouts()))
     agent = create_agent(
         model,
         tools=model_tools,

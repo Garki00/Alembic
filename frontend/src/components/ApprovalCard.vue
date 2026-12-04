@@ -58,8 +58,6 @@ const resultText = computed(() => {
       return '已允许（本会话内同类操作不再询问）'
     case 'once':
       return '已允许本次'
-    case 'expired':
-      return '等待超时，本次操作已按拒绝处理'
     case 'denied':
       return '已拒绝，工具未执行'
     default:

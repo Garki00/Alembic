@@ -6,7 +6,6 @@ project root ``.env`` can supply).
 import os
 import sys
 from pathlib import Path
-from typing import Literal
 
 from dotenv import load_dotenv
 
@@ -62,6 +61,22 @@ def _env_nonneg_int(name: str, default: int) -> int:
     except ValueError:
         return default
     return value if value >= 0 else default
+
+
+def _env_int_list(name: str, default: list[int]) -> list[int]:
+    """Read a comma-separated list of positive integers (for example reminder thresholds)."""
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return list(default)
+    values: list[int] = []
+    for part in raw.split(","):
+        try:
+            value = int(part.strip())
+        except ValueError:
+            continue
+        if value > 0:
+            values.append(value)
+    return sorted(set(values)) or list(default)
 
 
 def _env_float(name: str, default: float, *, upper: float) -> float:
@@ -155,26 +170,21 @@ class Settings:
     # 任务执行能力
     # ============================================================================
 
-    # 执行模式：adaptive（自适应）、conservative（保守）、aggressive（激进）
-    execution_mode: Literal["adaptive", "conservative", "aggressive"] = (
-        os.getenv("EXECUTION_MODE", "adaptive").strip().lower()  # type: ignore
-    )
-    if execution_mode not in {"adaptive", "conservative", "aggressive"}:
-        execution_mode = "adaptive"
-
-    # 根据执行模式动态调整限制
-    _base_model_calls = {"conservative": 8, "adaptive": 20, "aggressive": 40}
-    max_model_calls = _env_int("MAX_MODEL_CALLS", _base_model_calls.get(execution_mode, 20))
-
-    _base_tool_calls = {"conservative": 15, "adaptive": 50, "aggressive": 100}
-    max_tool_calls = _env_int("MAX_TOOL_CALLS", _base_tool_calls.get(execution_mode, 50))
-
+    # 单轮的模型调用与工具调用不设次数上限：循环由模型自己结束，或由用户停止。
+    # 保留的约束是每步并行调用数、重复调用的提醒（仅提示），以及工具自己声明的
+    # 合作式超时（见 agents/loop_guard.py）。
     model_max_retries = _env_int("MODEL_MAX_RETRIES", 3)
 
     # 并行工具调用
     enable_parallel_tool_calls = _env_bool("ENABLE_PARALLEL_TOOL_CALLS", True)
     max_parallel_tool_calls = _env_int("MAX_PARALLEL_TOOL_CALLS", 10)
     enable_tool_call_batching = _env_bool("ENABLE_TOOL_CALL_BATCHING", True)
+
+    # 同一个工具以完全相同的参数连续调用时，在这些次数上提醒模型换一条路。
+    repeat_tool_reminder = _env_bool("REPEAT_TOOL_REMINDER", True)
+    repeat_reminder_thresholds = _env_int_list(
+        "REPEAT_TOOL_REMINDER_THRESHOLDS", [3, 5, 8]
+    )
 
     # ============================================================================
     # 工具运行时优化
@@ -216,8 +226,6 @@ class Settings:
     # 子代理：默认继承父轮模型与权限；深度 1 表示子代理不能再启动子代理。
     subagents_enabled = _env_bool("SUBAGENTS_ENABLED", True)
     subagent_max_depth = _env_int("SUBAGENT_MAX_DEPTH", 1)
-    subagent_max_model_calls = _env_int("SUBAGENT_MAX_MODEL_CALLS", 12)
-    subagent_max_tool_calls = _env_int("SUBAGENT_MAX_TOOL_CALLS", 30)
     # 同一父会话内并发子代理模型请求的上限；超出的请求在会话内排队。
     max_concurrent_subagent_model_requests = _env_int(
         "MAX_CONCURRENT_SUBAGENT_MODEL_REQUESTS", 2
@@ -245,8 +253,12 @@ class Settings:
     # ============================================================================
 
     approval_enabled = _env_bool("APPROVAL_ENABLED", True)
-    approval_timeout = _env_int("APPROVAL_TIMEOUT", 600)
-    question_timeout = _env_int("QUESTION_TIMEOUT", 600)
+    # 审批无限期等待用户决定或对话流关闭：超时被取消，不按拒绝处理。
+    # 提问默认阻塞等待；timed 模式给前台等待设一个默认时长，超时后问题仍可回答。
+    question_mode = os.getenv("QUESTION_MODE", "blocking").strip().lower()
+    if question_mode not in {"blocking", "timed"}:
+        question_mode = "blocking"
+    question_timeout = _env_int("QUESTION_TIMEOUT", 120)
     enable_batch_approval = _env_bool("ENABLE_BATCH_APPROVAL", True)
     trusted_operations = os.getenv("TRUSTED_OPERATIONS", "read_file,list_directory,search_files").split(",")
 

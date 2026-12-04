@@ -70,6 +70,7 @@ from tools.shell import TOOL_ENTRIES as _SHELL_ENTRIES  # noqa: E402
 from tools.subagent import TOOL_ENTRIES as _SUBAGENT_ENTRIES  # noqa: E402
 from tools.time import TOOL_ENTRIES as _TIME_ENTRIES  # noqa: E402
 from tools.todo import TOOL_ENTRIES as _TODO_ENTRIES  # noqa: E402
+from tools.wait_agent import TOOL_ENTRIES as _WAIT_AGENT_ENTRIES  # noqa: E402
 from tools.weather import TOOL_ENTRIES as _WEATHER_ENTRIES  # noqa: E402
 
 _MODULE_ENTRIES: tuple[tuple[ToolSpec, ...], ...] = (
@@ -86,6 +87,7 @@ _MODULE_ENTRIES: tuple[tuple[ToolSpec, ...], ...] = (
     _TODO_ENTRIES,
     _QUESTION_ENTRIES,
     _SUBAGENT_ENTRIES,
+    _WAIT_AGENT_ENTRIES,
     _CATALOG_ENTRIES,
     _SHELL_ENTRIES,
     _SANDBOX_ACCESS_ENTRIES,
@@ -131,6 +133,16 @@ def default_enabled_names() -> set[str]:
 
 def spec_of(name: str) -> ToolSpec | None:
     return TOOL_SPECS.get(name)
+
+
+def tool_timeouts() -> dict[str, float]:
+    """Return the cooperative time budget each tool name declares, in seconds."""
+    return {
+        tool_name: float(spec.timeout)
+        for spec in TOOL_SPECS.values()
+        if spec.timeout is not None and float(spec.timeout) > 0
+        for tool_name in spec.tool_names
+    }
 
 
 def _config_for(
@@ -305,4 +317,5 @@ __all__ = [
     "expand_enabled_names",
     "spec_of",
     "single_tool",
+    "tool_timeouts",
 ]

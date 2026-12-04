@@ -20,6 +20,7 @@ These shared objects are injected by the caller (CLI / Web):
 
 from __future__ import annotations
 
+from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
@@ -32,6 +33,29 @@ if TYPE_CHECKING:  # Type annotations only; avoids runtime circular imports
     from tools.questions import Asker
     from tools.sandbox.base import SandboxPolicy, SandboxRunner
     from tools.todo import TodoStore
+
+
+#: Cooperative cancellation channel for one tool call. A tool that declares a
+#: timeout in its :class:`~tools.spec.ToolSpec` can poll this event and stop early;
+#: the timeout middleware replaces the result only after the tool settles.
+_TOOL_CALL_CANCEL: ContextVar["Event | None"] = ContextVar(
+    "alembic_tool_call_cancel", default=None
+)
+
+
+def current_tool_call_cancel() -> "Event | None":
+    """Return the cancellation event of the tool call running in this context."""
+    return _TOOL_CALL_CANCEL.get()
+
+
+def bind_tool_call_cancel(event: "Event | None") -> "Token":
+    """Install ``event`` as the current tool call's cancellation channel."""
+    return _TOOL_CALL_CANCEL.set(event)
+
+
+def reset_tool_call_cancel(token: "Token") -> None:
+    """Restore the previous tool call cancellation channel."""
+    _TOOL_CALL_CANCEL.reset(token)
 
 
 @dataclass
