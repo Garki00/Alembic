@@ -11,7 +11,9 @@ The prompt is assembled from named sections instead of one large constant:
 5. tool guidance derived from this turn's visible and deferred tools;
 6. bundled runtime paths when a command tool is available;
 7. repository snapshot at the start of the conversation;
-8. runtime announcement (directories, platform, shell, model, time);
+8. runtime announcement (directories, platform, shell, model, time zone);
+   the per-turn clock is appended to the user message instead, so this
+   system prompt stays byte-identical across turns for prefix caching;
 9. available skills;
 10. workspace instruction files.
 

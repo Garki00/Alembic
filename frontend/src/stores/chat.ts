@@ -7,6 +7,7 @@ import type {
   ApprovalRequest,
   ChatDoneEvent,
   CompactData,
+  CompactionRecord,
   HistoryData,
   HistoryMessage,
   PermissionMode,
@@ -23,6 +24,7 @@ import {
   type ChatApproval,
   type ChatQuestion,
   type ChatTurn,
+  type CompactionTurn,
   type SubagentView,
   type UserAttachment,
   type WorkEvent,
@@ -241,10 +243,45 @@ function addSubagentReturn(
   })
 }
 
-export function mapHistory(items: HistoryMessage[]): ChatTurn[] {
+function compactionTurnFromRecord(record: CompactionRecord): CompactionTurn {
+  return {
+    kind: 'compaction',
+    id: record.id ? `compaction-${record.id}` : newId('compaction'),
+    status: 'done',
+    count: Number(record.count || 0),
+    summary: String(record.summary || ''),
+    reason: String(record.reason || 'auto'),
+    pruned: Number(record.pruned || 0),
+    mode: String(record.mode || 'summary'),
+    tokensBefore: Number(record.tokens_before || 0),
+    tokensAfter: Number(record.tokens_after || 0),
+  }
+}
+
+export function mapHistory(
+  items: HistoryMessage[],
+  compactionLog: CompactionRecord[] = [],
+): ChatTurn[] {
   const turns: ChatTurn[] = []
   let assistant: AssistantTurn | null = null
   let lastUserTime: number | undefined
+
+  // 压缩记录按「当时已有多少条可见消息」定位；刷新后插回同一位置。
+  const pendingCompactions = new Map<number, CompactionRecord[]>()
+  for (const record of compactionLog) {
+    const at = Number.isFinite(record.after_message)
+      ? Number(record.after_message)
+      : items.length
+    const list = pendingCompactions.get(at) || []
+    list.push(record)
+    pendingCompactions.set(at, list)
+  }
+  const emitCompactions = (position: number): void => {
+    const records = pendingCompactions.get(position)
+    if (!records) return
+    pendingCompactions.delete(position)
+    for (const record of records) turns.push(compactionTurnFromRecord(record))
+  }
 
   const splitAttachmentBlock = (content: string): {
     text: string
@@ -267,7 +304,9 @@ export function mapHistory(items: HistoryMessage[]): ChatTurn[] {
     return { text: content.slice(match[0].length), attachments }
   }
 
-  for (const message of items) {
+  for (let index = 0; index < items.length; index += 1) {
+    emitCompactions(index)
+    const message = items[index]
     if (message.role === 'user') {
       if (message.internal) continue
       assistant = null
@@ -292,6 +331,7 @@ export function mapHistory(items: HistoryMessage[]): ChatTurn[] {
         assistant.startedAt = assistant.startedAt ?? lastUserTime
         assistant.finishedAt = message.time
       }
+      if (message.stopped) assistant.stopped = true
       if (message.reasoning?.trim()) {
         addThought(assistant, message.reasoning)
       }
@@ -359,6 +399,11 @@ export function mapHistory(items: HistoryMessage[]): ChatTurn[] {
       }
     }
     // system / 摘要消息不进入对话流（与原前端一致）
+  }
+  emitCompactions(items.length)
+  // 记录位置超出当前消息数（历史被裁剪等）时，追加到末尾。
+  for (const position of [...pendingCompactions.keys()].sort((a, b) => a - b)) {
+    emitCompactions(position)
   }
   for (const turn of turns) {
     if (turn.kind === 'assistant') {
@@ -635,7 +680,7 @@ export const useChatStore = defineStore('chat', {
         )
         // 拉取期间用户又切走了：这次结果作废，别覆盖当前对话
         if (this.sessionId !== sessionId) return
-        this.messages = mapHistory(data.messages || [])
+        this.messages = mapHistory(data.messages || [], data.compaction_log || [])
         this.turns = data.turns || 0
         this.setContext(data.tokens, data.max_tokens)
         this.setUsage(data.usage)
@@ -910,10 +955,47 @@ export const useChatStore = defineStore('chat', {
       // 用户可能已经切到别的对话：状态要么写进当前会话，要么写进它自己的快照。
       const isActive = () => this.sessionId === streamSessionId
       const liveState = () => (streamSessionId ? this.liveSessions[streamSessionId] : undefined)
-      const note = (text: string) => {
-        const item = { kind: 'note' as const, id: newId('note'), text }
-        if (isActive()) this.messages.push(item)
-        else liveState()?.messages.push(item)
+      // 本轮始终写发起时的那份消息数组；切走时会把它收进 liveSessions。
+      const ownedTurns = this.messages
+      const turnList = () => ownedTurns
+      const findCompaction = (id: string): CompactionTurn | undefined => {
+        const list = turnList()
+        return list?.find(
+          (item): item is CompactionTurn => item.kind === 'compaction' && item.id === id,
+        )
+      }
+      const insertCompaction = (turn: CompactionTurn): CompactionTurn => {
+        const list = turnList()
+        if (!list) return turn
+        const index = list.findIndex((item) => item.id === assistant.id)
+        if (index >= 0) list.splice(index, 0, turn)
+        else list.push(turn)
+        // 返回数组里的响应式代理；直接改 push 前的原始对象不会触发视图更新。
+        return list[index >= 0 ? index : list.length - 1] as CompactionTurn
+      }
+      const compactionFromEvent = (
+        id: string,
+        status: CompactionTurn['status'],
+        data: Record<string, unknown>,
+      ): CompactionTurn => ({
+        kind: 'compaction',
+        id,
+        status,
+        count: Number(data.count || 0),
+        summary: String(data.summary || ''),
+        reason: String(data.reason || 'auto'),
+        pruned: Number(data.pruned || 0),
+        mode: String(data.mode || 'summary'),
+        tokensBefore: Number(data.tokens_before || 0),
+        tokensAfter: Number(data.tokens_after || 0),
+      })
+      const settleCompaction = (): void => {
+        for (const item of turnList() || []) {
+          if (item.kind === 'compaction' && item.status === 'running') {
+            item.status = 'failed'
+            item.error = '压缩未完成'
+          }
+        }
       }
 
       let finalText = ''
@@ -1200,14 +1282,52 @@ export const useChatStore = defineStore('chat', {
                 this.bump()
                 break
               }
-              case 'compacted': {
-                note('上下文已自动压缩，较早的对话折叠为摘要')
+              case 'compaction_started': {
+                const id = String(data.id || newId('compaction'))
+                let turn = findCompaction(id)
+                if (!turn) {
+                  turn = insertCompaction(compactionFromEvent(id, 'running', data))
+                }
+                turn.status = 'running'
                 this.bump()
+                break
+              }
+              case 'compaction_completed': {
+                const id = String(data.id || newId('compaction'))
+                const turn = findCompaction(id)
+                if (turn) {
+                  Object.assign(turn, compactionFromEvent(id, 'done', data))
+                } else {
+                  insertCompaction(compactionFromEvent(id, 'done', data))
+                }
+                this.bump()
+                break
+              }
+              case 'compaction_failed': {
+                const id = String(data.id || newId('compaction'))
+                let turn = findCompaction(id)
+                if (!turn) {
+                  turn = insertCompaction(compactionFromEvent(id, 'failed', data))
+                }
+                turn.status = 'failed'
+                turn.error = String(data.message || '压缩未完成')
+                this.bump()
+                break
+              }
+              case 'cancelled': {
+                if (typeof data.text === 'string' && data.text) finalText = data.text
+                assistant.stopped = true
+                flush()
+                this.bump()
+                break
+              }
+              case 'compacted': {
+                // 兼容旧事件；新的压缩提示由 compaction_started/completed 驱动。
                 break
               }
               case 'done': {
                 const done = data as unknown as ChatDoneEvent
-                if (done.text !== undefined) finalText = done.text
+                if (done.text !== undefined && !assistant.stopped) finalText = done.text
                 if (done.session_id && !this.sessionId) this.sessionId = done.session_id
                 const live = liveState()
                 if (isActive()) {
@@ -1245,7 +1365,7 @@ export const useChatStore = defineStore('chat', {
           for (const question of assistant.questions) {
             if (question.status === 'pending') question.status = 'expired'
           }
-          note('已停止生成')
+          assistant.stopped = true
         } else {
           const message = errorMessage(error)
           assistant.error = `出错了：${message}`
@@ -1271,6 +1391,7 @@ export const useChatStore = defineStore('chat', {
           if (this.runningSessionId === streamSessionId) this.runningSessionId = null
           if (streamSessionId) this.syncStatus(streamSessionId)
           abortController = null
+          settleCompaction()
           this.bump()
           // 后台任务续跑只属于这个会话，切走了就不要在别的对话里发
           if (isActive()) {
@@ -1396,24 +1517,56 @@ export const useChatStore = defineStore('chat', {
     async compactContext(): Promise<void> {
       if (this.streaming || !this.sessionId) return
       const ui = useUiStore()
+      const turn: CompactionTurn = {
+        kind: 'compaction',
+        id: newId('compaction'),
+        status: 'running',
+        count: 0,
+        summary: '',
+        reason: 'manual',
+      }
+      this.messages.push(turn)
+      // push 后取回数组里的响应式代理，后续状态更新才能触发界面刷新。
+      const view = this.messages[this.messages.length - 1] as CompactionTurn
+      this.bump()
+      const controller = new AbortController()
+      // 摘要请求是阻塞调用；后端异常/旧版本不返回时不能让界面永久停在「正在压缩」。
+      const timer = window.setTimeout(() => controller.abort(), 120000)
       try {
         const data = await api<CompactData>(
           `/api/sessions/${encodeURIComponent(this.sessionId)}/compact`,
-          { method: 'POST' },
+          { method: 'POST', signal: controller.signal },
         )
         this.setContext(data.tokens, data.max_tokens)
         this.setUsage(data.usage)
         this.turns = data.turns ?? this.turns
-        this.messages.push({
-          kind: 'note',
-          id: newId('note'),
-          text: data.compacted
-            ? '上下文已压缩，较早的对话折叠为摘要'
-            : '当前没有可压缩的历史',
-        })
+        const record = data.compaction
+        if (record) {
+          view.status = 'done'
+          view.count = Number(record.count || 0)
+          view.summary = String(record.summary || '')
+          view.pruned = Number(record.pruned || 0)
+          view.mode = String(record.mode || 'summary')
+          view.tokensBefore = Number(record.tokens_before || 0)
+          view.tokensAfter = Number(record.tokens_after || 0)
+        } else if (data.compacted) {
+          // 旧版后端只返回 compacted=true，没有条数和摘要。
+          view.status = 'done'
+          view.mode = 'legacy'
+        } else {
+          view.status = 'failed'
+          view.error = '当前没有可压缩的历史'
+        }
         this.bump()
       } catch (error) {
-        ui.showToast(errorMessage(error), true)
+        view.status = 'failed'
+        view.error = controller.signal.aborted
+          ? '压缩超时，请稍后重试'
+          : errorMessage(error)
+        this.bump()
+        ui.showToast(view.error, true)
+      } finally {
+        window.clearTimeout(timer)
       }
     },
 

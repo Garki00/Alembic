@@ -22,6 +22,7 @@ from uuid import uuid4
 from langchain_core.messages import ToolMessage
 
 from agents.approval import ApprovalGate, ApprovalPolicy
+from agents.model_cancel import wrap_model_stream_cancel
 from agents.subagents.admission import ModelRequestAdmission, SubagentCancelledError
 from agents.subagents.profiles import (
     DEFAULT_SUBAGENT_TYPE,
@@ -776,6 +777,10 @@ class SubagentManager:
                     "subagent_model_unavailable",
                     f"Cannot build the subagent model {getattr(child_cfg, 'model', '')!r}: {exc}",
                 ) from exc
+            # 父模型实例可能被多个子代理共享，不能把某一次任务的取消事件装上去。
+            child_model = wrap_model_stream_cancel(
+                child_model, _CombinedCancel(task, ctx.cancel_event)
+            )
             child_vision = _vision_for(ctx, child_model, child_cfg)
 
         child_ctx = ToolContext(
@@ -856,6 +861,7 @@ class SubagentManager:
             workspace_id=ctx.workspace_id,
             workspace_path=str(ctx.workspace),
             model_cfg=child_cfg,
+            cancel_event=_CombinedCancel(task, ctx.cancel_event),
         )
         task.model = _model_label(child_cfg)
         task.thinking = str(getattr(child_cfg, "thinking", "") or "")

@@ -253,10 +253,13 @@ class ProcessViewApiTest(unittest.TestCase):
         self.assertTrue(body["compacted"])
         self.assertLess(body["messages"], len(messages))
         self.assertGreater(body["max_tokens"], 0)
+        self.assertEqual(body["compaction"]["reason"], "manual")
+        self.assertGreater(body["compaction"]["count"], 0)
 
         history = self.client.get("/api/sessions/s3/messages").json()
         self.assertEqual(len(history["messages"]), len(messages))
         self.assertIn("question 0", history["messages"][0]["content"])
+        self.assertEqual(history["compaction_log"][0]["reason"], "manual")
         self.assertFalse(any("[Conversation summary]" in item["content"] for item in history["messages"]))
 
 

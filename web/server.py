@@ -352,6 +352,8 @@ def _serialize_messages(messages: Iterable[Any]) -> list[dict[str, Any]]:
         if isinstance(kwargs, dict):
             if kwargs.get("alembic_internal"):
                 item["internal"] = True
+            if kwargs.get("alembic_stopped"):
+                item["stopped"] = True
             time_ms = kwargs.get("alembic_time")
             if isinstance(time_ms, int):
                 item["time"] = time_ms
@@ -1032,6 +1034,7 @@ def create_app(
             "messages": _serialize_messages(display_messages),
             "turns": meta.turns,
             "compactions": meta.compactions,
+            "compaction_log": meta.compaction_log,
             "tokens": tokens,
             "token_source": token_source,
             "max_tokens": _context_limit(models.active()),
@@ -1452,6 +1455,7 @@ def create_app(
             "messages": _serialize_messages(display_messages),
             "turns": meta.turns,
             "compactions": meta.compactions,
+            "compaction_log": meta.compaction_log,
             "tokens": tokens,
             "token_source": token_source,
             "max_tokens": _context_limit(models.active()),
@@ -1505,7 +1509,7 @@ def create_app(
                 keep_first_turn=bool(prefs.get("compact_keep_first_turn")),
                 hydrate=True,
             )
-            changed = session.compact(force=True)
+            changed = session.compact(force=True, reason="manual")
             stats = session.stats()
             return {
                 "compacted": changed,
@@ -1515,6 +1519,7 @@ def create_app(
                 "messages": len(session.messages),
                 "turns": stats["turns"],
                 "usage": stats["usage"],
+                "compaction": session.last_compaction,
             }
         finally:
             lock.release()
@@ -1730,6 +1735,8 @@ def create_app(
             model_context_window=model_cfg.context_length or None,
             max_output_tokens=model_cfg.max_output_tokens or None,
             keep_first_turn=bool(prefs.get("compact_keep_first_turn")),
+            cancel_event=cancel_event,
+            on_compaction=emit,
         )
 
         def run_turn() -> None:
@@ -1754,6 +1761,8 @@ def create_app(
                             events.put(("tool_result", data))
                         elif kind == "compacted":
                             events.put(("compacted", {}))
+                        elif kind == "cancelled":
+                            events.put(("cancelled", data))
                         elif kind == "done":
                             stats = session.stats()
                             events.put(

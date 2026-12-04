@@ -63,7 +63,7 @@ def build_environment_section(
     if model:
         lines.append(f" - Current model: {model}")
     lines += [
-        f" - Current time: {clock.strftime('%Y-%m-%d %H:%M')} ({_zone(clock)})",
+        f" - Time zone: {_zone(clock)}",
         f" - {UNTRUSTED_DOWNLOADS_NOTE}",
     ]
     return PromptSection(

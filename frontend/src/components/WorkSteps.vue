@@ -4,6 +4,7 @@ import { useChatStore } from '../stores/chat'
 import { useWorkspaceStore } from '../stores/workspace'
 import type { AssistantTurn, SubagentView, WorkEvent } from '../types/chat'
 import ChevronIcon from './ChevronIcon.vue'
+import MarkdownContent from './MarkdownContent.vue'
 
 const props = defineProps<{ turn: AssistantTurn }>()
 const chat = useChatStore()
@@ -271,7 +272,7 @@ function returnUsage(event: SubagentReturnEvent): string {
 
         <div v-if="rowOpen(event)" class="work-step-body">
           <template v-if="event.kind === 'thought'">
-            <p class="work-thought-full">{{ event.text }}</p>
+            <MarkdownContent class="work-thought-full" :source="event.text" />
           </template>
           <template v-else-if="subagentFor(event)">
             <div class="subagent-panel">

@@ -13,6 +13,7 @@ from agents.agent import build_middleware
 from agents.approval import ApprovalGate
 from agents.compaction import PrefixSummarizer
 from agents.image_client import image_generator_for
+from agents.model_cancel import wrap_model_stream_cancel
 from agents.react import ReActAgent
 from agents.subagents.manager import LaunchContext, SubagentManager
 from config.settings import settings
@@ -134,6 +135,7 @@ def build_runtime(
     activation state.
     """
     model = create_chat_model(model_cfg)
+    model = wrap_model_stream_cancel(model, cancel_event)
     enabled_entries = set(enabled_tools)
     enabled_names = enabled_tool_names(enabled_entries)
     active = activation or ToolActivation()
@@ -269,4 +271,10 @@ def build_runtime(
             engine="tool_calling",
             max_tokens=settings.compact_summary_max_tokens or None,
         )
+    try:
+        agent._alembic_model_cancel = resolved_engine != "react" and bool(
+            getattr(model, "_alembic_cancel_wrapped", False)
+        )
+    except Exception:  # 只影响停止时的最优路径，不影响正常对话
+        pass
     return agent, summarizer

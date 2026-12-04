@@ -238,8 +238,11 @@ Vue fetch POST /api/chat
 `web/process_events.py` 分发，进程视图和自动续跑共用这条流。
 
 停止生成时前端先 `POST /api/sessions/{id}/cancel`，再断开 `/api/chat` 的 SSE；
-服务端把该会话的 `threading.Event` 置位，`run_command` 轮询后结束进程树；同一个
-接口默认还会调用 `ProcessManager.stop_session(session_id)`，停止当前会话所有运行中的
+服务端把该会话的 `threading.Event` 置位，`ChatSession` 在模型流的下一个分片处
+检查；web 运行时给模型 `_stream` 安装的取消包装器会抛出 `ModelStreamCancelled`
+并关闭上游流，跳过后续模型请求，同时把已生成的部分回复以 `alembic_stopped` 标记落盘；
+`run_command` 轮询后结束进程树；同一个接口默认还会调用
+`ProcessManager.stop_session(session_id)`，停止当前会话所有运行中的
 后台任务。切换会话只断开旧流时使用 `?background=0`，不误杀旧会话的后台任务。
 即使取消请求失败，`event_stream` 的 `finally` 也会置位，保证前台命令不会继续跑。
 
@@ -456,8 +459,9 @@ run_command / start_process
 33. **推理等级是可选集合 + 当前值**：`thinking_levels` 定义滑块吸附点，`thinking`
     是当前档位；默认集合为 low/high/max（不含 none），当前值默认 high。设置里
     多选集合，composer 的滑条只改当前值，二者都走供应商 API。
-34. **停止生成必须取消进程**：前端 `POST /api/sessions/{id}/cancel`，服务端把
-    `threading.Event` 传给 `ToolContext.cancel_event`；`run_command` 轮询它并结束
+34. **停止生成必须取消进程和模型流**：前端 `POST /api/sessions/{id}/cancel`，服务端把
+    `threading.Event` 传给 `ChatSession.cancel_event` 与 `ToolContext.cancel_event`；
+    `ChatSession` 在模型流分片处关闭上游流并保留部分回复，`run_command` 轮询它并结束
     进程树，同时默认调用 `ProcessManager.stop_session(session_id)` 停止当前会话的
     后台任务。切换会话只断开旧流时用 `?background=0`，不要误杀旧会话任务。
 35. **后台任务完成事件只发一次**：`ProcessManager` 的 watcher 负责设置结束时间、

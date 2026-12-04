@@ -122,17 +122,23 @@ class GuidanceTest(unittest.TestCase):
         self.assertNotIn("# Parallel tool calls", react)
         self.assertIn("# Execution discipline", react)
 
-    def test_environment_has_time_terminal_and_workspace(self):
+    def test_environment_has_timezone_terminal_and_workspace(self):
         prompt = build(
             workspace=r"D:\Garki\alembic",
             terminal="gitbash",
             model="deepseek/deepseek-chat",
         ).system
-        self.assertIn("Current time: 2026-11-11 09:30 (UTC+08:00)", prompt)
+        self.assertIn("Time zone: UTC+08:00", prompt)
+        self.assertNotIn("Current time:", prompt)
         self.assertIn("Shell: Git Bash", prompt)
         self.assertIn(r"Primary working directory: D:\Garki\alembic", prompt)
         self.assertIn("Current model: deepseek/deepseek-chat", prompt)
         self.assertIn("Is a git repository: false", prompt)
+
+    def test_clock_changes_do_not_invalidate_system_prompt(self):
+        first = build(now=NOW).system
+        later = build(now=NOW + timedelta(hours=3)).system
+        self.assertEqual(first, later)
 
     def test_bundled_runtime_paths_are_announced_for_command_tools(self):
         runtimes = (

@@ -30,7 +30,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 from uuid import uuid4
 
 from langchain_core.messages import (
@@ -57,6 +57,7 @@ from agents.compaction import (
     select_shadow_start,
     select_shadow_start_by_budget,
 )
+from agents.model_cancel import ModelStreamCancelled
 from agents.usage import SessionUsage, TurnUsage, fold_turn_usage
 from config.settings import settings
 
@@ -130,6 +131,20 @@ def _now() -> str:
 def _now_ms() -> int:
     """Epoch milliseconds for per-message timestamps."""
     return int(datetime.now().timestamp() * 1000)
+
+
+def _turn_timestamp() -> str:
+    """A per-turn clock note appended after the user text.
+
+    It must stay out of the system prompt: a changing timestamp before the
+    conversation messages invalidates the provider's prefix cache for the whole
+    history. Appending it to the new user message keeps every earlier message
+    byte-identical, so only the new tail needs processing.
+    """
+    clock = datetime.now().astimezone()
+    offset = clock.strftime("%z")
+    zone = f"UTC{offset[:3]}:{offset[3:]}" if offset else "local time"
+    return f"[Current time: {clock.strftime('%Y-%m-%d %H:%M')} ({zone})]"
 
 
 def message_text(message: Any) -> str:
@@ -345,6 +360,8 @@ class SessionMeta:
     archived: bool = False
     #: 累计用量（含缓存读/写桶），持久化以便刷新页面后仍能看到命中率
     usage: dict[str, Any] = field(default_factory=dict)
+    #: 压缩记录（条数、摘要、位置），用于刷新后仍在对话流里展示压缩提示
+    compaction_log: list[dict[str, Any]] = field(default_factory=list)
 
 
 class SessionStore:
@@ -380,6 +397,15 @@ class SessionStore:
                 pinned=bool(payload.get("pinned", False)),
                 archived=bool(payload.get("archived", False)),
                 usage=payload.get("usage") if isinstance(payload.get("usage"), dict) else {},
+                compaction_log=(
+                    [
+                        item
+                        for item in payload.get("compaction_log", [])
+                        if isinstance(item, dict)
+                    ][-50:]
+                    if isinstance(payload.get("compaction_log"), list)
+                    else []
+                ),
             )
             return messages, meta
         except (OSError, ValueError, TypeError) as exc:
@@ -427,6 +453,7 @@ class SessionStore:
             "pinned": meta.pinned,
             "archived": meta.archived,
             "usage": meta.usage or {},
+            "compaction_log": meta.compaction_log,
             "messages": messages_to_dict(list(messages)),
             # 用户可见的完整原文；模型上下文可以独立压缩，不能覆盖这一份。
             "display_messages": messages_to_dict(visible),
@@ -721,6 +748,67 @@ class TurnResult:
         return self.usage.to_dict()
 
 
+@dataclass
+class CompactionReport:
+    """One completed compaction, shared by the live event and the session log."""
+
+    id: str
+    count: int
+    summary: str
+    tokens_before: int
+    tokens_after: int
+    reason: str = "auto"
+    pruned: int = 0
+    mode: str = "summary"
+
+    def event(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "count": self.count,
+            "summary": self.summary,
+            "tokens_before": self.tokens_before,
+            "tokens_after": self.tokens_after,
+            "reason": self.reason,
+            "pruned": self.pruned,
+            "mode": self.mode,
+        }
+
+
+def _seal_cancelled_tool_calls(messages: Sequence[BaseMessage]) -> list[BaseMessage]:
+    """Give every dangling tool call a cancelled result.
+
+    A stop can land after the assistant announced a tool call but before the
+    tool returned. Persisting that without a matching ToolMessage would make the
+    next provider request invalid, so close the pair before writing history.
+    """
+    result = list(messages)
+    answered = {
+        str(getattr(message, "tool_call_id", "") or "")
+        for message in result
+        if isinstance(message, ToolMessage)
+    }
+    calls: dict[str, Any] = {}
+    for message in result:
+        if not isinstance(message, AIMessage):
+            continue
+        for call in getattr(message, "tool_calls", None) or []:
+            call_id = str(call.get("id") or "")
+            if call_id and call_id not in answered:
+                calls[call_id] = call
+    for call_id, call in calls.items():
+        result.append(
+            ToolMessage(
+                content=(
+                    "Error: [cancelled] The turn was stopped before this tool "
+                    "returned a result."
+                ),
+                tool_call_id=call_id,
+                name=str(call.get("name") or "tool"),
+            )
+        )
+    return result
+
+
 #: 两次自动压缩之间至少间隔的轮数，避免压缩后立刻二次触发
 MIN_TURNS_BETWEEN_COMPACTIONS = 2
 
@@ -750,11 +838,19 @@ class ChatSession:
         workspace_path: str = "",
         hydrate: bool = True,
         generate_title: bool = True,
+        cancel_event: Any = None,
+        on_compaction: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> None:
         self.agent = agent
         self.session_id = session_id or settings.session_id
         self.store = store or SessionStore()
         self.summarizer = summarizer
+        # ``threading.Event`` owned by the caller; set when the turn must stop.
+        self.cancel_event = cancel_event
+        # Optional UI hook: called as (event_name, payload) around compaction.
+        self.on_compaction = on_compaction
+        #: 最近一次成功压缩的记录（手动压缩接口据此返回摘要）
+        self.last_compaction: dict[str, Any] | None = None
         # Subagent sessions are internal: their titles are never shown, so the
         # extra title request is skipped instead of spending a model call.
         self.generate_title = bool(generate_title)
@@ -934,17 +1030,39 @@ class ChatSession:
         if compacted:
             yield ("compacted", None)
 
+        # 压缩也可能耗时：取消在压缩结束后立刻生效，不再发起主模型请求。
+        if self._cancelled():
+            history = list(self.messages)
+            result = self._finish_stopped(history, "", compacted)
+            yield ("cancelled", {"text": ""})
+            yield ("done", result)
+            return
+
         # 提供方确认上下文溢出时：压缩头部后重发同一个请求（只重试一次）。
         # 仅当还没有向界面吐出任何内容时才重试，否则会重复输出。
         max_attempts = 2 if settings.overflow_recovery else 1
         attempt = 0
         while True:
             history = list(self.messages)
-            state: dict[str, Any] = {"emitted": False, "messages": None}
+            state: dict[str, Any] = {
+                "emitted": False,
+                "messages": None,
+                "streamed_text": "",
+                "cancelled": False,
+            }
             try:
                 yield from self._stream_attempt(history, state, images)
-                break
             except BaseException as exc:
+                if self._cancelled() or isinstance(exc, ModelStreamCancelled):
+                    result = self._finish_stopped(
+                        history,
+                        state.get("streamed_text") or "",
+                        compacted,
+                        state=state,
+                    )
+                    yield ("cancelled", {"text": state.get("streamed_text") or ""})
+                    yield ("done", result)
+                    return
                 recovered = (
                     isinstance(exc, Exception)
                     and attempt + 1 < max_attempts
@@ -959,6 +1077,15 @@ class ChatSession:
                 if self.display_messages:
                     self.display_messages.pop()
                 raise
+
+            if state["cancelled"]:
+                result = self._finish_stopped(
+                    history, state.get("streamed_text") or "", compacted, state=state
+                )
+                yield ("cancelled", {"text": state.get("streamed_text") or ""})
+                yield ("done", result)
+                return
+            break
 
         result = self._finish_turn(history, state["messages"] or history, compacted)
         yield ("done", result)
@@ -985,109 +1112,147 @@ class ChatSession:
         # is the model's reasoning for the action, not part of the final answer.
         derive_step_thoughts = not getattr(self.agent, "emits_thought_events", False)
         messages: list[BaseMessage] | None = None
+        if self._cancelled():
+            state["cancelled"] = True
+            return
         stream = getattr(self.agent, "stream", None)
         if stream is None:  # 不支持流式的 Agent（例如测试替身）
             messages = self._invoke(history, images)
             state["messages"] = messages
+            if self._cancelled():
+                state["cancelled"] = True
+                state["streamed_text"] = _final_text(
+                    [item for item in messages[len(history):] if isinstance(item, AIMessage)]
+                )
             return
-        for mode, payload in stream(
+        streamed_text = ""
+        iterator = stream(
             {"messages": model_history}, stream_mode=["messages", "values"]
-        ):
-            if mode == "thought":
-                if payload:
-                    state["emitted"] = True
-                    yield (
-                        "thought",
-                        payload if isinstance(payload, dict) else str(payload),
-                    )
-                continue
-            if mode == "messages":
-                chunk, _meta = payload
-                if isinstance(chunk, AIMessageChunk):
-                    native_reasoning_delta = reasoning_text(chunk)
-                    if native_reasoning_delta:
-                        reasoning_id = (
-                            str(getattr(chunk, "id", "") or fallback_reasoning_id)
-                            or f"reasoning-{uuid4().hex[:12]}"
-                        )
-                        fallback_reasoning_id = reasoning_id
-                        streamed_reasoning += native_reasoning_delta
+        )
+        try:
+            for mode, payload in iterator:
+                # Stop is checked per streamed chunk. Closing the iterator below
+                # terminates the provider response instead of letting the
+                # abandoned turn generate (and bill) to completion.
+                if self._cancelled():
+                    state["cancelled"] = True
+                    state["streamed_text"] = streamed_text
+                    if getattr(self.agent, "_alembic_model_cancel", False):
+                        # 模型包装器在下一个分片处抛 ModelStreamCancelled 并
+                        # 关闭上游；这里继续拉取但不能直接 close，否则
+                        # LangGraph 会等模型任务跑完才返回。
+                        try:
+                            for _chunk in iterator:
+                                pass
+                        except ModelStreamCancelled:
+                            pass
+                    break
+                if mode == "thought":
+                    if payload:
                         state["emitted"] = True
                         yield (
                             "thought",
+                            payload if isinstance(payload, dict) else str(payload),
+                        )
+                    continue
+                if mode == "messages":
+                    chunk, _meta = payload
+                    if isinstance(chunk, AIMessageChunk):
+                        native_reasoning_delta = reasoning_text(chunk)
+                        if native_reasoning_delta:
+                            reasoning_id = (
+                                str(getattr(chunk, "id", "") or fallback_reasoning_id)
+                                or f"reasoning-{uuid4().hex[:12]}"
+                            )
+                            fallback_reasoning_id = reasoning_id
+                            streamed_reasoning += native_reasoning_delta
+                            state["emitted"] = True
+                            yield (
+                                "thought",
+                                {
+                                    "id": reasoning_id,
+                                    "text": native_reasoning_delta,
+                                    "append": True,
+                                },
+                            )
+                        delta = message_text(chunk)
+                        if delta:
+                            streamed_text += delta
+                            state["emitted"] = True
+                            yield ("delta", delta)
+                    continue
+                if mode != "values" or not isinstance(payload, dict):
+                    continue
+                current = list(payload.get("messages") or [])
+                messages = current
+                state["messages"] = current
+                for message in current[len(history):]:
+                    if isinstance(message, ToolMessage):
+                        result_id = str(
+                            getattr(message, "tool_call_id", "")
+                            or f"{getattr(message, 'name', '')}:{len(emitted_results)}"
+                        )
+                        if result_id in emitted_results:
+                            continue
+                        emitted_results.add(result_id)
+                        state["emitted"] = True
+                        yield (
+                            "tool_result",
                             {
-                                "id": reasoning_id,
-                                "text": native_reasoning_delta,
-                                "append": True,
+                                "id": result_id,
+                                "name": getattr(message, "name", "") or "",
+                                "content": message_text(message),
                             },
                         )
-                    delta = message_text(chunk)
-                    if delta:
-                        state["emitted"] = True
-                        yield ("delta", delta)
-                continue
-            if mode != "values" or not isinstance(payload, dict):
-                continue
-            current = list(payload.get("messages") or [])
-            messages = current
-            state["messages"] = current
-            for message in current[len(history):]:
-                if isinstance(message, ToolMessage):
-                    result_id = str(
-                        getattr(message, "tool_call_id", "")
-                        or f"{getattr(message, 'name', '')}:{len(emitted_results)}"
-                    )
-                    if result_id in emitted_results:
                         continue
-                    emitted_results.add(result_id)
-                    state["emitted"] = True
-                    yield (
-                        "tool_result",
-                        {
-                            "id": result_id,
-                            "name": getattr(message, "name", "") or "",
-                            "content": message_text(message),
-                        },
-                    )
-                    continue
-                if not isinstance(message, AIMessage):
-                    continue
-                calls = list(message.tool_calls or [])
-                native_reasoning = reasoning_text(message).strip()
-                if native_reasoning:
-                    # The same reasoning often arrives twice: once as
-                    # streamed chunks and once on the final AIMessage.
-                    # Providers may normalize spaces/newlines between
-                    # the two, so compare whitespace-insensitive keys.
-                    native_key = thought_key(native_reasoning)
-                    already_streamed = thought_key(streamed_reasoning).endswith(native_key)
-                    if already_streamed:
-                        emitted_thoughts.add(native_key)
-                    elif native_key not in emitted_thoughts:
-                        emitted_thoughts.add(native_key)
-                        state["emitted"] = True
-                        yield ("thought", native_reasoning)
-                if derive_step_thoughts and calls:
-                    thought_text = message_text(message).strip()
-                    thought_text_key = thought_key(thought_text)
-                    if thought_text_key and thought_text_key not in emitted_thoughts:
-                        emitted_thoughts.add(thought_text_key)
-                        state["emitted"] = True
-                        yield ("thought", thought_text)
-                for call in calls:
-                    key = str(call.get("id") or call.get("name"))
-                    if key in emitted_tools:
+                    if not isinstance(message, AIMessage):
                         continue
-                    emitted_tools.add(key)
-                    state["emitted"] = True
-                    yield (
-                        "tool",
-                        {
-                            "id": call.get("id"),
-                            "name": call.get("name"),
-                            "args": call.get("args") or {},
-                        },
-                    )
+                    calls = list(message.tool_calls or [])
+                    native_reasoning = reasoning_text(message).strip()
+                    if native_reasoning:
+                        # The same reasoning often arrives twice: once as
+                        # streamed chunks and once on the final AIMessage.
+                        # Providers may normalize spaces/newlines between
+                        # the two, so compare whitespace-insensitive keys.
+                        native_key = thought_key(native_reasoning)
+                        already_streamed = thought_key(streamed_reasoning).endswith(native_key)
+                        if already_streamed:
+                            emitted_thoughts.add(native_key)
+                        elif native_key not in emitted_thoughts:
+                            emitted_thoughts.add(native_key)
+                            state["emitted"] = True
+                            yield ("thought", native_reasoning)
+                    if derive_step_thoughts and calls:
+                        thought_text = message_text(message).strip()
+                        thought_text_key = thought_key(thought_text)
+                        if thought_text_key and thought_text_key not in emitted_thoughts:
+                            emitted_thoughts.add(thought_text_key)
+                            state["emitted"] = True
+                            yield ("thought", thought_text)
+                    for call in calls:
+                        key = str(call.get("id") or call.get("name"))
+                        if key in emitted_tools:
+                            continue
+                        emitted_tools.add(key)
+                        state["emitted"] = True
+                        yield (
+                            "tool",
+                            {
+                                "id": call.get("id"),
+                                "name": call.get("name"),
+                                "args": call.get("args") or {},
+                            },
+                        )
+        finally:
+            # 供取消路径落盘：异常/关闭时也可能已经吐出了部分正文。
+            state["streamed_text"] = streamed_text
+            # 无论是正常结束、取消还是异常，都释放上游流（HTTP 连接随之关闭）。
+            close = getattr(iterator, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception as exc:  # 清理失败不应覆盖真正的流错误
+                    logger.debug("关闭模型流失败：%s", exc)
 
     def compact(
         self,
@@ -1095,6 +1260,7 @@ class ChatSession:
         *,
         force: bool = False,
         retain_tokens: int | None = None,
+        reason: str = "auto",
     ) -> bool:
         """Condense the oldest span of the history; return whether anything changed.
 
@@ -1109,6 +1275,10 @@ class ChatSession:
         3. otherwise a prefix-replaying summarizer replaces the shadow with one
            checkpoint message, leaving the tail byte-identical;
         4. a summary that does not shrink the span is rejected.
+
+        ``reason`` is forwarded to the UI hook (``auto`` / ``manual`` /
+        ``overflow``); ``on_compaction`` receives ``compaction_started`` before
+        the summary request blocks and ``compaction_completed`` afterwards.
         """
         if self.summarizer is None:
             raise RuntimeError("当前会话没有配置摘要模型，无法压缩。")
@@ -1117,8 +1287,11 @@ class ChatSession:
         start = self._shadow_start(preserved, keep, retain_tokens)
         if start <= preserved and force:
             # A manual compaction should shrink something even when the whole
-            # history still fits the retain budget.
-            start = select_shadow_start(self.messages, keep, min_start=preserved)
+            # history still fits the retain budget. Keep only the final message
+            # as the tail so the checkpoint covers the rest; if that leaves no
+            # real shadow (for example only a checkpoint), the normal checks
+            # below reject it instead of spending a summary call.
+            start = select_shadow_start(self.messages, 1, min_start=preserved)
         if start <= preserved:
             return False
 
@@ -1131,32 +1304,94 @@ class ChatSession:
         if len(shadow) == 1 and is_checkpoint_text(message_text(shadow[0])):
             return False
 
+        report_id = uuid4().hex[:12]
+        tokens_before = estimate_tokens(self.messages)
         pruned, pruned_count = prune_tool_messages(shadow, self.max_tool_output_tokens)
         if pruned_count and not force:
             candidate = [*head, *pruned, *tail]
             if not self._over_threshold(candidate):
                 self.messages = candidate
-                self._record_compaction()
+                report = CompactionReport(
+                    id=report_id,
+                    count=pruned_count,
+                    summary="",
+                    tokens_before=tokens_before,
+                    tokens_after=estimate_tokens(candidate),
+                    reason=reason,
+                    pruned=pruned_count,
+                    mode="prune",
+                )
+                self._record_compaction(report)
+                self._emit_compaction("compaction_completed", report.event())
                 logger.info("压缩：修剪了 %s 条超长工具输出，无需摘要调用", pruned_count)
                 return True
 
-        messages, summary = compact_messages(
-            self.messages,
-            self.summarizer,
-            keep,
-            retain_tokens=self.compact_retain_tokens,
-            preserved=preserved,
-            start=start,
+        # 摘要请求可能持续很久：先告诉界面「正在压缩」，再阻塞等待。
+        self._emit_compaction(
+            "compaction_started",
+            {"id": report_id, "reason": reason, "messages": len(shadow)},
         )
+        if self._cancelled():
+            self._emit_compaction(
+                "compaction_failed",
+                {"id": report_id, "reason": reason, "message": "cancelled"},
+            )
+            return False
+        try:
+            messages, summary = compact_messages(
+                self.messages,
+                self.summarizer,
+                keep,
+                retain_tokens=self.compact_retain_tokens,
+                preserved=preserved,
+                start=start,
+            )
+        except Exception as exc:
+            self._emit_compaction(
+                "compaction_failed",
+                {"id": report_id, "reason": reason, "message": str(exc)},
+            )
+            raise
+        if self._cancelled():
+            # 停止后不再改写历史；已经发出的摘要请求无法撤回，但不落盘。
+            self._emit_compaction(
+                "compaction_failed",
+                {"id": report_id, "reason": reason, "message": "cancelled"},
+            )
+            return False
         if summary is None:
             # 摘要失败或未缩小：至少把已经完成的修剪落地，避免白跑一趟。
             if pruned_count:
                 self.messages = [*head, *pruned, *tail]
-                self._record_compaction()
+                report = CompactionReport(
+                    id=report_id,
+                    count=pruned_count,
+                    summary="",
+                    tokens_before=tokens_before,
+                    tokens_after=estimate_tokens(self.messages),
+                    reason=reason,
+                    pruned=pruned_count,
+                    mode="prune",
+                )
+                self._record_compaction(report)
+                self._emit_compaction("compaction_completed", report.event())
                 return True
+            self._emit_compaction(
+                "compaction_failed",
+                {"id": report_id, "reason": reason, "message": "no_shrink"},
+            )
             return False
         self.messages = messages
-        self._record_compaction()
+        report = CompactionReport(
+            id=report_id,
+            count=len(shadow),
+            summary=summary,
+            tokens_before=tokens_before,
+            tokens_after=estimate_tokens(self.messages),
+            reason=reason,
+        )
+        self._record_compaction(report)
+        self._emit_compaction("compaction_completed", report.event())
         return True
 
     def _preserved_count(self) -> int:
@@ -1194,7 +1429,12 @@ class ChatSession:
             message.additional_kwargs["alembic_internal"] = True
         # 记录发送时间：前端用它显示消息时间与「用时」。
         message.additional_kwargs["alembic_time"] = _now_ms()
-        self.messages.append(message)
+        # 模型看到带时间戳的版本；用户可见的原文保持纯净。
+        model_message = HumanMessage(
+            content=f"{text}\n\n{_turn_timestamp()}",
+            additional_kwargs=dict(message.additional_kwargs),
+        )
+        self.messages.append(model_message)
         self.display_messages.append(message)
         return self._maybe_compact()
 
@@ -1207,11 +1447,66 @@ class ChatSession:
         messages = list(result.get("messages", [])) if isinstance(result, dict) else []
         return messages or history
 
+    def _cancelled(self) -> bool:
+        return bool(self.cancel_event is not None and self.cancel_event.is_set())
+
+    def _emit_compaction(self, kind: str, payload: dict[str, Any]) -> None:
+        callback = self.on_compaction
+        if callback is None:
+            return
+        try:
+            callback(kind, payload)
+        except Exception as exc:  # UI 事件失败不能影响压缩本身
+            logger.warning("发送压缩事件失败：%s", exc)
+
+    def _finish_stopped(
+        self,
+        history: list[BaseMessage],
+        streamed_text: str,
+        compacted: bool,
+        *,
+        state: dict[str, Any] | None = None,
+    ) -> TurnResult:
+        """Persist a stopped turn: completed tool steps + the partial reply.
+
+        Dropping the partial text would make the next reload disagree with the
+        screen; dropping tool messages would lose the record of side effects the
+        tools already performed. Dangling tool calls are sealed with a cancelled
+        result so the next provider request stays valid.
+        """
+        messages = list((state or {}).get("messages") or history)
+        if len(messages) < len(history):
+            messages = list(history)
+        messages = _seal_cancelled_tool_calls(messages)
+        text = streamed_text or ""
+        last = messages[-1] if messages else None
+        if text:
+            if (
+                isinstance(last, AIMessage)
+                and not getattr(last, "tool_calls", None)
+                and message_text(last).strip() == text.strip()
+            ):
+                if isinstance(getattr(last, "additional_kwargs", None), dict):
+                    last.additional_kwargs["alembic_stopped"] = True
+            else:
+                stopped = AIMessage(content=text)
+                stopped.additional_kwargs["alembic_stopped"] = True
+                messages.append(stopped)
+        elif (
+            isinstance(last, AIMessage)
+            and not getattr(last, "tool_calls", None)
+            and isinstance(getattr(last, "additional_kwargs", None), dict)
+        ):
+            last.additional_kwargs["alembic_stopped"] = True
+        return self._finish_turn(history, messages, compacted, stopped=True)
+
     def _finish_turn(
         self,
         history: list[BaseMessage],
         messages: list[BaseMessage],
         compacted: bool,
+        *,
+        stopped: bool = False,
     ) -> TurnResult:
         # 只截断本轮新增的工具输出：改写已经发出去的历史消息，会让提供方的
         # 前缀缓存从被改写的位置起全部失效，还会在每轮重复截断同一条消息。
@@ -1235,7 +1530,12 @@ class ChatSession:
 
         self.meta.turns += 1
         self.meta.updated_at = _now()
-        if self.generate_title and self.meta.turns == 1 and not self.meta.title:
+        if (
+            self.generate_title
+            and not stopped
+            and self.meta.turns == 1
+            and not self.meta.title
+        ):
             self.meta.title = self._first_turn_title()
         self._persist()
         tokens, source = self.usage()
@@ -1249,10 +1549,11 @@ class ChatSession:
         )
 
     def _first_turn_title(self) -> str:
+        source = self.display_messages or self.messages
         question = next(
             (
                 message_text(message)
-                for message in self.messages
+                for message in source
                 if getattr(message, "type", "") == "human"
             ),
             "",
@@ -1272,6 +1573,8 @@ class ChatSession:
             return fallback
 
     def _maybe_compact(self) -> bool:
+        if self._cancelled():
+            return False
         if self.summarizer is None or not self.needs_compaction():
             return False
         # 刚压缩过就再压一次通常是徒劳的：摘要本身也会占上下文
@@ -1281,9 +1584,14 @@ class ChatSession:
         keep = self.keep_recent
         retain = self.compact_retain_tokens
         for index in range(1 + max(0, settings.compaction_retries)):
+            if self._cancelled():
+                break
             try:
                 changed = self.compact(
-                    keep_recent=keep, force=index > 0, retain_tokens=retain
+                    keep_recent=keep,
+                    force=index > 0,
+                    retain_tokens=retain,
+                    reason="auto",
                 )
             except Exception as exc:  # 压缩失败不影响本轮对话
                 logger.warning("自动压缩失败，本轮继续使用完整历史：%s", exc)
@@ -1300,11 +1608,11 @@ class ChatSession:
 
     def _recover_from_overflow(self) -> bool:
         """Compact the head aggressively after a provider-confirmed overflow."""
-        if self.summarizer is None:
+        if self.summarizer is None or self._cancelled():
             return False
         keep = max(1, min(self.keep_recent, settings.overflow_retain_messages))
         try:
-            changed = self.compact(keep_recent=keep, force=True)
+            changed = self.compact(keep_recent=keep, force=True, reason="overflow")
         except Exception as exc:
             logger.warning("上下文溢出后压缩失败：%s", exc)
             return False
@@ -1320,7 +1628,15 @@ class ChatSession:
             self.max_context_messages and len(messages) > self.max_context_messages
         )
 
-    def _record_compaction(self) -> None:
+    def _record_compaction(self, report: CompactionReport) -> None:
+        entry = report.event()
+        # 记录压缩发生时用户可见消息的位置：刷新后把提示插回原来的轮次之间。
+        entry["after_message"] = len(self.display_messages or self.messages)
+        entry["at"] = _now()
+        self.last_compaction = entry
+        self.meta.compaction_log.append(entry)
+        if len(self.meta.compaction_log) > 50:
+            del self.meta.compaction_log[:-50]
         self.meta.compactions += 1
         self.meta.last_compaction_turn = self.meta.turns
         self.meta.updated_at = _now()

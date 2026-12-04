@@ -6,6 +6,7 @@ import { mapHistory } from '../stores/chat'
 import { useSubagentStore, type SubagentLiveStep } from '../stores/subagents'
 import { createAssistantTurn, type AssistantTurn, type ChatTurn, type WorkEvent } from '../types/chat'
 import AssistantMessage from './AssistantMessage.vue'
+import CompactionNotice from './CompactionNotice.vue'
 import UserMessage from './UserMessage.vue'
 
 const props = defineProps<{ agentId: string }>()
@@ -224,6 +225,7 @@ onBeforeUnmount(() => {
           :created-at="turn.createdAt"
         />
         <AssistantMessage v-else-if="turn.kind === 'assistant'" :turn="turn" />
+        <CompactionNotice v-else-if="turn.kind === 'compaction'" :turn="turn" />
         <div v-else class="system-note">{{ turn.text }}</div>
       </template>
       <UserMessage

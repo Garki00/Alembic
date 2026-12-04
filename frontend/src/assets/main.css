@@ -1201,9 +1201,40 @@ html.resizing .sidebar-toggle { transition: none; }
     font-size: 10.5px;
     line-height: 1.65;
     color: var(--muted);
-    white-space: pre-wrap;
+    white-space: normal;
     overflow-wrap: anywhere;
 }
+/* 思考内容的 Markdown 保持工作步骤原有字号，不为标题/表格/代码放大。 */
+.work-thought-full.prose h1,
+.work-thought-full.prose h2,
+.work-thought-full.prose h3,
+.work-thought-full.prose h4,
+.work-thought-full.prose h5,
+.work-thought-full.prose h6 {
+    font-family: inherit;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1.65;
+    margin: 6px 0 3px;
+    color: var(--muted);
+    text-transform: none;
+    letter-spacing: normal;
+}
+.work-thought-full.prose p { margin: 0 0 6px; }
+.work-thought-full.prose > *:last-child { margin-bottom: 0; }
+.work-thought-full.prose ul,
+.work-thought-full.prose ol { margin: 0 0 6px; padding-left: 18px; }
+.work-thought-full.prose li { margin: 1px 0; }
+.work-thought-full.prose pre {
+    margin: 0 0 6px;
+    padding: 6px 8px;
+    line-height: 1.55;
+}
+.work-thought-full.prose code { font-size: 1em; }
+.work-thought-full.prose pre code { font-size: 10.5px; }
+.work-thought-full.prose table { font-size: 10.5px; }
+.work-thought-full.prose blockquote { margin: 0 0 6px; }
+.work-thought-full.prose .katex { font-size: 1em; }
 .work-step-result {
     margin: 4px 0 0;
     font-size: 10.5px;

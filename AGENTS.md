@@ -72,8 +72,9 @@
 - 文件与命令工具必须经过 `tools/paths.resolve_in_workspace`；越界返回 `path_escape`。覆盖已有文件前必须读过（`read_required`），读后被外部改动返回 `stale_read`。
 - 中间件顺序固定为 retry → model limit → tool limit → 工具暴露/延迟执行 → approval（审批在最内层）。
 - 一轮对话在服务端工作线程里跑 agent，事件经 `queue.Queue` 交给主线程写 SSE。不要在生成器里直接跑 agent：审批需要工具线程阻塞等待浏览器回执。
-- 停止生成：前端先 `POST /api/sessions/{id}/cancel` 再断开 SSE；服务端置位 `threading.Event`，前台命令按进程树结束，同时停止当前会话的后台任务。切换会话只断开旧流时用 `?background=0`。
-- 系统提示词由 `prompts/sections/` 的分段构建，`prompts/builder.py` 按「稳定 → 动态」排序后拼成一条 system 消息；用户选中的提示词（`data/prompts.json`）替换身份与规则两段，前缀、界面约定、工具指导与运行时公告仍然生效。工具描述不写进系统提示词，随请求的 `tools` 字段下发。
+- 停止生成：前端先 `POST /api/sessions/{id}/cancel` 再断开 SSE；服务端置位 `threading.Event`，前台命令按进程树结束，同时停止当前会话的后台任务。`ChatSession` 在模型流的下一个分片处检查该事件；web 运行时还给模型 `_stream` 安装取消包装器，在下一分片抛出 `ModelStreamCancelled`（`BaseException`，避免被重试中间件重试），直接关闭上游 HTTP 流，而不是等 LangGraph 的模型任务跑完。已生成的部分回复会随本轮落盘并带 `alembic_stopped` 标记。切换会话只断开旧流时用 `?background=0`。
+- 上下文压缩：`ChatSession.compact()` 通过 `on_compaction` 发送 `compaction_started` / `compaction_completed` / `compaction_failed`，完成后把条数、摘要与 `after_message` 位置写入 `SessionMeta.compaction_log`；前端以独立压缩提示渲染，刷新后按位置恢复，摘要可展开查看。手动压缩接口 `/api/sessions/{id}/compact` 返回同一个 `compaction` 记录；历史条数不足保留预算时，手动压缩会保留最后一条作为尾部、压缩其余，避免“点了压缩但什么都没发生”。
+- 系统提示词由 `prompts/sections/` 的分段构建，`prompts/builder.py` 按「稳定 → 动态」排序后拼成一条 system 消息；用户选中的提示词（`data/prompts.json`）替换身份与规则两段，前缀、界面约定、工具指导与运行时公告仍然生效。工具描述不写进系统提示词，随请求的 `tools` 字段下发。每轮的当前时间附在用户消息末尾（`ChatSession._begin_turn`），系统提示词只保留时区，避免时间变化破坏整段历史的前缀缓存。
 - 会话历史写 `memory/<session>.json`；压缩只替换模型上下文，`display_messages` 保留用户可见原文。不新增第二条写入路径。
 - 供应商与模型以「供应商 + 模型列表」为单位；密钥字段永不回显（`value=""` + `value_set` + `hint`），空值表示保持原值，清空走 `clear`。
 - 上游协议由 `api_mode` 决定：`openai`（chat completions）、`anthropic`（Messages）、`openai-responses`（Responses）。新增协议必须同时更新 `config.store.API_MODES`、`agents/model_factory.py`、供应商编辑器的模式选项与对应测试。

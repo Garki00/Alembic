@@ -2,6 +2,7 @@
 """Unit tests for session context, persistence, and compression."""
 
 import shutil
+import threading
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
@@ -29,6 +30,7 @@ from agents.context import (
     reasoning_text,
     session_slug,
 )
+from agents.model_cancel import ModelStreamCancelled
 
 
 @contextmanager
@@ -466,7 +468,9 @@ class ChatSessionTest(unittest.TestCase):
             self.assertEqual(second.text, "第 2 轮回复")
             self.assertEqual(len(agent.payloads[0]), 1)
             self.assertEqual(len(agent.payloads[1]), 3)
-            self.assertEqual(agent.payloads[1][0].content, "你好")
+            self.assertTrue(agent.payloads[1][0].content.startswith("你好"))
+            self.assertIn("[Current time:", agent.payloads[1][0].content)
+            self.assertEqual(session.display_messages[0].content, "你好")
             self.assertEqual(session.stats()["turns"], 2)
             self.assertTrue(session.store.path("s1").exists())
 
@@ -547,6 +551,26 @@ class ChatSessionTest(unittest.TestCase):
             # 首轮标题一次 + 手动压缩一次
             self.assertEqual(summarizer.calls, 2)
             self.assertEqual(session.stats()["compactions"], 1)
+
+    def test_manual_compact_forces_when_history_fits_keep_recent(self):
+        with workspace_tempdir() as tmp:
+            session = ChatSession(
+                WordyAgent(),
+                "s1",
+                store=SessionStore(tmp),
+                summarizer=StubSummarizer(),
+                max_context_messages=10**6,
+                max_context_tokens=10**9,
+                keep_recent=12,
+                hydrate=False,
+            )
+            session.ask("一")
+            session.ask("二")
+            before = len(session.messages)
+            self.assertTrue(session.compact(force=True, reason="manual"))
+            self.assertLess(len(session.messages), before)
+            self.assertEqual(session.last_compaction["reason"], "manual")
+            self.assertGreater(session.last_compaction["count"], 0)
 
     def test_failed_turn_rolls_back_question(self):
         with workspace_tempdir() as tmp:
@@ -1063,6 +1087,273 @@ class OverflowRecoveryTest(unittest.TestCase):
                 list(session.ask_stream("问题"))
         self.assertEqual(session.agent.calls, 1)
         self.assertEqual(len(session.messages), 0)
+
+
+class StopGenerationTest(unittest.TestCase):
+    """Stopping a turn closes the model stream and persists the partial reply."""
+
+    class PartialStreamAgent:
+        emits_thought_events = False
+
+        def __init__(self, cancel: threading.Event) -> None:
+            self.cancel = cancel
+            self.calls = 0
+            self.closed = False
+
+        def stream(self, payload, stream_mode=None):  # noqa: ARG002
+            self.calls += 1
+            try:
+                yield ("messages", (AIMessageChunk(content="前半"), None))
+                yield ("messages", (AIMessageChunk(content="后半"), None))
+                self.cancel.set()
+                yield ("messages", (AIMessageChunk(content="不应出现"), None))
+                yield ("values", {"messages": [AIMessage(content="不应出现")]})
+            finally:
+                self.closed = True
+
+    class DanglingToolAgent:
+        emits_thought_events = False
+
+        def __init__(self, cancel: threading.Event) -> None:
+            self.cancel = cancel
+            self.calls = 0
+
+        def stream(self, payload, stream_mode=None):  # noqa: ARG002
+            self.calls += 1
+            history = list(payload["messages"])
+            ai = AIMessage(
+                content="",
+                tool_calls=[{"name": "run_command", "args": {"command": "x"}, "id": "call-x"}],
+            )
+            yield ("values", {"messages": [*history, ai]})
+            self.cancel.set()
+            yield ("values", {"messages": [*history, ai]})
+
+    class ModelCancelledAgent:
+        emits_thought_events = False
+
+        def __init__(self, cancel: threading.Event) -> None:
+            self.cancel = cancel
+            self.calls = 0
+
+        def stream(self, payload, stream_mode=None):  # noqa: ARG002
+            self.calls += 1
+            yield ("messages", (AIMessageChunk(content="已经生成的"), None))
+            self.cancel.set()
+            # 模拟 model_cancel 在下一个分片处抛出的 BaseException。
+            raise ModelStreamCancelled()
+
+    class DrainingAgent(ModelCancelledAgent):
+        """Wrapped model: the consumer must pull once more to let it raise."""
+
+        _alembic_model_cancel = True
+
+    def test_stop_keeps_partial_reply_and_closes_upstream(self):
+        event = threading.Event()
+        agent = self.PartialStreamAgent(event)
+        with workspace_tempdir() as tmp:
+            session = ChatSession(
+                agent,
+                "s1",
+                store=SessionStore(tmp),
+                hydrate=False,
+                cancel_event=event,
+            )
+            events = list(session.ask_stream("写一段"))
+            kinds = [kind for kind, _ in events]
+            reloaded = ChatSession(
+                StubAgent(),
+                "s1",
+                store=SessionStore(tmp),
+                hydrate=True,
+            )
+
+        self.assertIn("cancelled", kinds)
+        self.assertEqual(kinds[-1], "done")
+        self.assertEqual(agent.calls, 1)
+        self.assertTrue(agent.closed)
+        self.assertEqual(session.messages[-1].content, "前半后半")
+        self.assertTrue(session.messages[-1].additional_kwargs.get("alembic_stopped"))
+        self.assertEqual(session.meta.turns, 1)
+        # 停止后的第一轮不再发起标题请求（避免多一次 API 调用）。
+        self.assertTrue(session.display_messages[-1].content == "前半后半")
+        self.assertEqual(reloaded.messages[-1].content, "前半后半")
+        self.assertTrue(reloaded.messages[-1].additional_kwargs.get("alembic_stopped"))
+
+    def test_model_stream_cancelled_exception_keeps_partial(self):
+        event = threading.Event()
+        agent = self.ModelCancelledAgent(event)
+        with workspace_tempdir() as tmp:
+            session = ChatSession(
+                agent,
+                "s1",
+                store=SessionStore(tmp),
+                hydrate=False,
+                cancel_event=event,
+            )
+            events = list(session.ask_stream("写一段"))
+            kinds = [kind for kind, _ in events]
+
+        self.assertIn("cancelled", kinds)
+        self.assertEqual(agent.calls, 1)
+        self.assertEqual(session.messages[-1].content, "已经生成的")
+        self.assertTrue(session.messages[-1].additional_kwargs.get("alembic_stopped"))
+
+    def test_wrapped_model_is_drained_until_it_raises(self):
+        event = threading.Event()
+        agent = self.DrainingAgent(event)
+        with workspace_tempdir() as tmp:
+            session = ChatSession(
+                agent,
+                "s1",
+                store=SessionStore(tmp),
+                hydrate=False,
+                cancel_event=event,
+            )
+            events = list(session.ask_stream("写一段"))
+            kinds = [kind for kind, _ in events]
+
+        self.assertIn("cancelled", kinds)
+        self.assertEqual(agent.calls, 1)
+        self.assertEqual(session.messages[-1].content, "已经生成的")
+        self.assertTrue(session.messages[-1].additional_kwargs.get("alembic_stopped"))
+
+    def test_stop_before_first_chunk_keeps_user_message(self):
+        event = threading.Event()
+        event.set()
+        agent = self.PartialStreamAgent(event)
+        with workspace_tempdir() as tmp:
+            session = ChatSession(
+                agent,
+                "s1",
+                store=SessionStore(tmp),
+                hydrate=False,
+                cancel_event=event,
+            )
+            events = list(session.ask_stream("还没开始"))
+            kinds = [kind for kind, _ in events]
+            reloaded = ChatSession(
+                StubAgent(),
+                "s1",
+                store=SessionStore(tmp),
+                hydrate=True,
+            )
+
+        self.assertIn("cancelled", kinds)
+        self.assertEqual(agent.calls, 0)
+        self.assertEqual(len(session.messages), 1)
+        self.assertEqual(session.messages[0].type, "human")
+        self.assertEqual(session.meta.turns, 1)
+        self.assertEqual(len(reloaded.messages), 1)
+        self.assertTrue(reloaded.messages[0].content.startswith("还没开始"))
+        self.assertIn("[Current time:", reloaded.messages[0].content)
+        self.assertEqual(reloaded.display_messages[0].content, "还没开始")
+
+    def test_stop_seals_dangling_tool_call(self):
+        event = threading.Event()
+        agent = self.DanglingToolAgent(event)
+        with workspace_tempdir() as tmp:
+            session = ChatSession(
+                agent,
+                "s1",
+                store=SessionStore(tmp),
+                hydrate=False,
+                cancel_event=event,
+            )
+            list(session.ask_stream("执行命令"))
+
+        self.assertEqual(agent.calls, 1)
+        tail = session.messages[-1]
+        self.assertIsInstance(tail, ToolMessage)
+        self.assertEqual(tail.tool_call_id, "call-x")
+        self.assertTrue(tail.content.startswith("Error: [cancelled]"))
+
+
+class CompactionEventTest(unittest.TestCase):
+    """Compaction reports started/completed and persists a replayable log."""
+
+    def test_events_and_log_are_recorded(self):
+        log: list = []
+
+        class OrderedSummarizer:
+            def invoke(self, prompt):  # noqa: ARG002
+                log.append("summarize")
+                return AIMessage(content="压缩后的摘要")
+
+        with workspace_tempdir() as tmp:
+            session = ChatSession(
+                WordyAgent(),
+                "s1",
+                store=SessionStore(tmp),
+                summarizer=OrderedSummarizer(),
+                max_context_messages=10**6,
+                max_context_tokens=10**9,
+                keep_recent=2,
+                hydrate=False,
+                on_compaction=lambda kind, data: log.append((kind, data)),
+            )
+            session.ask("一")
+            session.ask("二")
+            log.clear()
+            self.assertTrue(session.compact(force=True, reason="manual"))
+            self.assertEqual(
+                [item if isinstance(item, str) else item[0] for item in log],
+                ["compaction_started", "summarize", "compaction_completed"],
+            )
+            completed = next(
+                item[1]
+                for item in log
+                if isinstance(item, tuple) and item[0] == "compaction_completed"
+            )
+            self.assertEqual(completed["reason"], "manual")
+            self.assertEqual(completed["summary"], "压缩后的摘要")
+            self.assertEqual(completed["mode"], "summary")
+            self.assertGreater(completed["count"], 0)
+            self.assertEqual(session.meta.compactions, 1)
+            record = session.meta.compaction_log[-1]
+            self.assertEqual(record["after_message"], len(session.display_messages))
+            reloaded = ChatSession(
+                StubAgent(),
+                "s1",
+                store=SessionStore(tmp),
+                hydrate=True,
+            )
+
+        self.assertEqual(len(reloaded.meta.compaction_log), 1)
+        self.assertEqual(reloaded.meta.compaction_log[0]["count"], completed["count"])
+
+    def test_prune_only_reports_prune_mode(self):
+        log: list = []
+        with workspace_tempdir() as tmp:
+            session = ChatSession(
+                StubAgent(),
+                "s1",
+                store=SessionStore(tmp),
+                summarizer=StubSummarizer(),
+                max_context_tokens=1000,
+                max_context_messages=10**6,
+                keep_recent=2,
+                max_tool_output_tokens=100,
+                hydrate=False,
+                on_compaction=lambda kind, data: log.append((kind, data)),
+            )
+            session.messages = [
+                HumanMessage(content="查日志"),
+                AIMessage(content="", tool_calls=[{"name": "run", "args": {}, "id": "c1"}]),
+                ToolMessage(content="z" * 40_000, tool_call_id="c1", name="run"),
+                HumanMessage(content="继续"),
+                AIMessage(content="好的"),
+            ]
+            self.assertTrue(session.compact())
+
+        completed = next(
+            item[1]
+            for item in log
+            if isinstance(item, tuple) and item[0] == "compaction_completed"
+        )
+        self.assertEqual(completed["mode"], "prune")
+        self.assertEqual(completed["count"], 1)
+        self.assertEqual(completed["summary"], "")
 
 
 if __name__ == "__main__":

@@ -122,10 +122,27 @@ export interface AssistantTurn {
   streaming: boolean
   stepsOpen: boolean
   stepsManual: boolean
+  /** 用户停止生成；已生成的部分回复仍保留在 content 中 */
+  stopped?: boolean
   /** 本轮开始时间（用户发出消息的时间） */
   startedAt?: number
   /** 本轮结束时间；流式过程中为空 */
   finishedAt?: number
+}
+
+/** 上下文压缩提示，独立成一条，插在压缩发生的位置。 */
+export interface CompactionTurn {
+  kind: 'compaction'
+  id: string
+  status: 'running' | 'done' | 'failed'
+  count: number
+  summary: string
+  reason: string
+  pruned?: number
+  mode?: 'summary' | 'prune' | string
+  tokensBefore?: number
+  tokensAfter?: number
+  error?: string
 }
 
 export interface NoteTurn {
@@ -134,7 +151,7 @@ export interface NoteTurn {
   text: string
 }
 
-export type ChatTurn = UserTurn | AssistantTurn | NoteTurn
+export type ChatTurn = UserTurn | AssistantTurn | CompactionTurn | NoteTurn
 
 export function isAssistantTurn(turn: ChatTurn): turn is AssistantTurn {
   return turn.kind === 'assistant'

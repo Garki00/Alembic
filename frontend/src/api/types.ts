@@ -265,6 +265,22 @@ export interface HistoryMessage {
   tool_name?: string
   tool_call_id?: string
   internal?: boolean
+  /** 用户按下停止后保留的部分回复 */
+  stopped?: boolean
+}
+
+/** 一次上下文压缩的记录；刷新后按 after_message 插回对话流。 */
+export interface CompactionRecord {
+  id: string
+  count: number
+  summary: string
+  tokens_before: number
+  tokens_after: number
+  reason: string
+  pruned?: number
+  mode?: 'summary' | 'prune' | string
+  after_message?: number
+  at?: string
 }
 
 /** 提供方上报的用量；缓存读/写单独成桶，未上报时为 null */
@@ -291,6 +307,7 @@ export interface HistoryData {
   messages: HistoryMessage[]
   turns: number
   compactions: number
+  compaction_log?: CompactionRecord[]
   tokens?: number
   token_source?: 'provider' | 'local' | string
   max_tokens?: number
@@ -378,6 +395,7 @@ export interface CompactData {
   messages: number
   turns: number
   usage?: UsageInfo
+  compaction?: CompactionRecord | null
 }
 
 export interface BrowseResult {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onMounted, ref, watch } from 'vue'
 import AssistantMessage from './AssistantMessage.vue'
+import CompactionNotice from './CompactionNotice.vue'
 import RoleMessage from './RoleMessage.vue'
 import UserMessage from './UserMessage.vue'
 import WelcomePanel from './WelcomePanel.vue'
@@ -54,6 +55,7 @@ onMounted(() => { void nextTick(() => scrollToBottom(true)) })
         :role="roles.roleById(ui.activeRoleId) || null"
       />
       <AssistantMessage v-else-if="turn.kind === 'assistant'" :turn="turn" />
+      <CompactionNotice v-else-if="turn.kind === 'compaction'" :turn="turn" />
       <div v-else class="system-note">{{ turn.text }}</div>
     </template>
   </section>

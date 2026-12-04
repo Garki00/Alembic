@@ -51,7 +51,11 @@ const finishedAt = computed(() => props.turn.finishedAt)
 
 const timingText = computed(() => {
   const start = startedAt.value
-  if (!start) return ''
+  if (!start) return props.turn.stopped ? '已停止生成' : ''
+  if (props.turn.stopped) {
+    const end = finishedAt.value ?? now.value
+    return `已停止生成，用时 ${formatDuration(end - start)}`
+  }
   if (props.turn.streaming) return `已用时 ${formatDuration(now.value - start)}`
   const end = finishedAt.value
   if (!end) return ''

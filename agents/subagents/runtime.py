@@ -245,6 +245,10 @@ def build_child_agent(
             engine="react",
             max_tokens=settings.compact_summary_max_tokens or None,
         )
+        try:
+            agent._alembic_model_cancel = False  # ReAct 走 invoke，没有可中断的流
+        except Exception:  # 只影响停止时的最优路径，不影响正常对话
+            pass
         return agent, summarizer
 
     from agents.tool_exposure import ToolExposureMiddleware
@@ -284,6 +288,12 @@ def build_child_agent(
         engine="tool_calling",
         max_tokens=settings.compact_summary_max_tokens or None,
     )
+    try:
+        agent._alembic_model_cancel = bool(
+            getattr(model, "_alembic_cancel_wrapped", False)
+        )
+    except Exception:  # 只影响停止时的最优路径，不影响正常对话
+        pass
     return agent, summarizer
 
 
@@ -345,6 +355,7 @@ def build_child_session(
     workspace_id: str,
     workspace_path: str,
     model_cfg: Any,
+    cancel_event: Any = None,
 ) -> ChatSession:
     """Create the persisted child session under the subagent store."""
     return ChatSession(
@@ -358,4 +369,5 @@ def build_child_session(
         max_output_tokens=getattr(model_cfg, "max_output_tokens", 0) or None,
         generate_title=False,
         hydrate=False,
+        cancel_event=cancel_event,
     )
