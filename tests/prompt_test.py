@@ -15,6 +15,7 @@ from prompts.context import (
     render_project_context,
 )
 from prompts.sections.git_status import GitSnapshot
+from tools.runtimes import BundledRuntime
 
 TZ = timezone(timedelta(hours=8), "Asia/Shanghai")
 NOW = datetime(2026, 11, 11, 9, 30, tzinfo=TZ)
@@ -132,6 +133,27 @@ class GuidanceTest(unittest.TestCase):
         self.assertIn(r"Primary working directory: D:\Garki\alembic", prompt)
         self.assertIn("Current model: deepseek/deepseek-chat", prompt)
         self.assertIn("Is a git repository: false", prompt)
+
+    def test_bundled_runtime_paths_are_announced_for_command_tools(self):
+        runtimes = (
+            BundledRuntime("Python", Path("/app/runtimes/python/python.exe"), "3.13.18"),
+            BundledRuntime("Node.js", Path("/app/runtimes/node/node.exe"), "26.13.1"),
+            BundledRuntime("pnpm", Path("/app/runtimes/pnpm/pnpm.exe"), "12.21.0"),
+        )
+        with patch("prompts.sections.dependencies.bundled_runtimes", return_value=runtimes):
+            prompt = build(tools={"run_command"}).system
+        self.assertIn("# Workspace dependencies", prompt)
+        self.assertIn(f"Python 3.13.18: `{runtimes[0].path}`", prompt)
+        self.assertIn(f"Node.js 26.13.1: `{runtimes[1].path}`", prompt)
+        self.assertIn(f"pnpm 12.21.0: `{runtimes[2].path}`", prompt)
+        self.assertIn("do not hardcode a host interpreter path", prompt)
+
+    def test_bundled_runtime_paths_require_a_command_tool(self):
+        runtimes = (BundledRuntime("Python", Path("/app/python.exe"), "3.13.18"),)
+        with patch("prompts.sections.dependencies.bundled_runtimes", return_value=runtimes):
+            self.assertNotIn("# Workspace dependencies", build(tools={"read_file"}).system)
+            self.assertNotIn("# Workspace dependencies", build(tools=set()).system)
+            self.assertIn("# Workspace dependencies", build(tools={"start_process"}).system)
 
 
 class GitStatusTest(unittest.TestCase):

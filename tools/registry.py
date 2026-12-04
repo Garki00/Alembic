@@ -64,6 +64,7 @@ from tools.mock import TOOL_ENTRIES as _MOCK_ENTRIES  # noqa: E402
 from tools.patch import TOOL_ENTRIES as _PATCH_ENTRIES  # noqa: E402
 from tools.processes import TOOL_ENTRIES as _PROCESS_ENTRIES  # noqa: E402
 from tools.questions import TOOL_ENTRIES as _QUESTION_ENTRIES  # noqa: E402
+from tools.sandbox_access import TOOL_ENTRIES as _SANDBOX_ACCESS_ENTRIES  # noqa: E402
 from tools.search import TOOL_ENTRIES as _SEARCH_ENTRIES  # noqa: E402
 from tools.shell import TOOL_ENTRIES as _SHELL_ENTRIES  # noqa: E402
 from tools.subagent import TOOL_ENTRIES as _SUBAGENT_ENTRIES  # noqa: E402
@@ -87,6 +88,7 @@ _MODULE_ENTRIES: tuple[tuple[ToolSpec, ...], ...] = (
     _SUBAGENT_ENTRIES,
     _CATALOG_ENTRIES,
     _SHELL_ENTRIES,
+    _SANDBOX_ACCESS_ENTRIES,
     _PROCESS_ENTRIES,
     _GIT_ENTRIES,
     _WEATHER_ENTRIES,

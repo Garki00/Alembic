@@ -65,6 +65,7 @@
 
 - 后端只提供 JSON 与 SSE，不提供 HTML/静态资源。不要在 `web/server.py` 挂 `StaticFiles` 或返回 `index.html`；桌面版由 `desktop/frontend-server.js` 提供前端并反代 `/api`。
 - 工具清单只有一处：各工具模块里的 `TOOL_ENTRIES`（`ToolSpec` 声明与实现放在同一文件），`tools/registry.py` 只按固定顺序汇总为 `TOOL_SPECS`。前端设置面板、CLI、网页对话都从它派生，不在其他位置另写工具名或工具描述列表。
+- 工作区依赖是隐式提示段（`prompts/sections/dependencies.py`），不是模型可调用工具，也不进入工具设置；存在命令工具时，它把内置 Python / Node.js / pnpm 的绝对路径和版本写入系统提示词。路径统一由 `tools.runtimes.bundled_runtimes()` 解析，打包后随 frozen 后端定位到 `runtimes/win32-x64`。
 - 工具的模型可见描述与参数说明写在工具的 docstring 里，工具模块不再经过第二份描述表改写；UI 字段写在同一条 `ToolSpec.fields`。
 - 请求暴露分「常驻 / 延迟」：`ToolSpec.defer` 决定 schema 是否随请求下发；延迟工具先在系统提示词里公布名称，由 `tools_search` 返回完整 schema，再经 `deferred_tool_call` 执行（执行时按真实工具名走审批）。
 - 工具失败返回字符串 `Error: [code] message`，可选第二行提示，不抛异常。错误码为稳定的 lowercase snake_case。
@@ -85,11 +86,13 @@
 
 - 所有命令只能经 `ToolContext.sandbox.spawn(...)` 启动。`tools/shell.py` 与 `tools/processes.py` 不允许直接 `subprocess.Popen`。
 - 没有可用沙盒后端时返回 `sandbox_unavailable`，不回退到宿主机执行；POSIX 原生后端尚未实现，同样失败关闭。
-- Windows 后端（`tools/sandbox/windows_acl.py`）用 `WRITE_RESTRICTED` 受限令牌 + Low 完整性：restricting SIDs 含当前用户、Everyone、工作区 SID 与本次任务的临时目录 SID；工作区 ACE 与临时 ACE 只授予写与删除，根目录对 Everyone 拒绝 `FILE_DELETE_CHILD` 并标记 Low。
+- Windows 后端（`tools/sandbox/windows_acl.py`）用 `WRITE_RESTRICTED` 受限令牌 + Low 完整性：restricting SIDs 含 Everyone、工作区 SID、本次任务的临时目录 SID 与 logon SID；工作区 ACE 与临时 ACE 只授予写与删除，根目录对 Everyone 拒绝 `FILE_DELETE_CHILD` 并标记 Low。
 - 工作区 SID 由规范化路径的 SHA-256 派生，同一工作区跨进程稳定；临时目录按 spawn 新建、结束即删除。
 - 标签被拒绝（Win32 5）时，先给当前用户补一条最小的 `WRITE_OWNER` ACE 再重试；所有者或拥有 `WRITE_DAC` 的普通用户不需要提权或手动 icacls。
-- 读取与网络不受限；沙盒只约束文件写入与删除。子进程的 `TMP` / `TEMP` 指向本次任务的私有临时目录。
+- 读取与网络不受沙盒的路径策略限制，但仍受 Windows ACL 与完整性级别约束；子进程的 `TMP` / `TEMP` 指向本次任务的私有临时目录。
 - 子进程环境变量走 `tools/env.py` 白名单，模型密钥不继承；内置运行时目录排在 PATH 最前。
+- 沙盒准备时会给内置 `runtimes/win32-x64` 补当前用户的读/执行 ACE，保证受限令牌能加载 Python DLL 和执行 Node/pnpm。
+- `sandbox_access` 是任何模式都必须审批的只读动态授权：为工作区外的一个已存在目录补当前用户读/执行 ACE，写入仍只允许工作区和任务临时目录；整盘根目录与 Windows 系统目录拒绝授权。
 - 命令策略（`tools/command_policy.py`）在审批之外：不可恢复的高危命令直接拒绝，可恢复的危险操作把原因带进审批卡片。它按文本匹配，不是 shell 解释器，也不是文件隔离边界。
 
 ## 审批与权限

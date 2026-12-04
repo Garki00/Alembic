@@ -28,6 +28,7 @@ const TOOL_LABELS: Record<string, string> = {
   delete_file: '删除',
   make_dir: '新建目录',
   run_command: '执行命令',
+  sandbox_access: '沙盒授权',
   start_process: '启动进程',
   stop_process: '停止进程',
   list_processes: '查看进程',

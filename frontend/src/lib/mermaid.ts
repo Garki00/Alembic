@@ -25,7 +25,7 @@ function themeVariables(theme: 'light' | 'dark'): Record<string, string | boolea
   )
   const ink = read('--ink', '#4c5549')
   const emerald = read('--emerald', '#397157')
-  return {
+  const variables: Record<string, string | boolean> = {
     darkMode: theme === 'dark',
     background: read('--card', '#fffdf8'),
     primaryColor: read('--mint', '#d2ddd6'),
@@ -68,7 +68,32 @@ function themeVariables(theme: 'light' | 'dark'): Record<string, string | boolea
     todayLineColor: emerald,
     dropShadow: 'none',
     nodeShadow: false,
+    // 数据类图表必须用可区分的颜色，不能全部从主题绿色派生。
+    // 这些浅色底配深色百分比标签，浅色/深色主题下都保持可读。
+    pieSectionTextColor: '#26302a',
+    pieLegendTextColor: ink,
+    pieTitleTextColor: ink,
+    pieStrokeColor: read('--card', '#fffdf8'),
+    pieOuterStrokeColor: read('--muted', '#65735f'),
+    pieStrokeWidth: '1px',
+    pieOuterStrokeWidth: '1px',
+    pieOpacity: '1',
   }
+  const categorical = [
+    '#8dd3c7', '#ffffb3', '#bebada', '#fb8072',
+    '#80b1d3', '#fdb462', '#b3de69', '#fccde5',
+    '#d9d9d9', '#f781bf', '#ccebc5', '#ffed6f',
+  ]
+  categorical.forEach((color, index) => {
+    // pie 与 timeline 的 cScale 都按索引取色，统一交给同一组类别色。
+    variables[`pie${index + 1}`] = color
+    variables[`cScale${index}`] = color
+  })
+  categorical.slice(0, 8).forEach((color, index) => {
+    variables[`git${index}`] = color
+    variables[`venn${index + 1}`] = color
+  })
+  return variables
 }
 
 async function renderNow(source: string): Promise<string> {

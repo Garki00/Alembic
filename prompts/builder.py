@@ -9,10 +9,11 @@ The prompt is assembled from named sections instead of one large constant:
    because the prompt replaces both identity and rules);
 4. presentation surface (desktop app or terminal);
 5. tool guidance derived from this turn's visible and deferred tools;
-6. repository snapshot at the start of the conversation;
-7. runtime announcement (directories, platform, shell, model, time);
-8. available skills;
-9. workspace instruction files.
+6. bundled runtime paths when a command tool is available;
+7. repository snapshot at the start of the conversation;
+8. runtime announcement (directories, platform, shell, model, time);
+9. available skills;
+10. workspace instruction files.
 
 Sections are emitted stable-first, then dynamic, so a provider matching the
 longest stable prefix reuses as much of the prompt as possible. Tool
@@ -30,6 +31,7 @@ from datetime import datetime
 from typing import Iterable
 
 from prompts.context import load_project_context, render_project_context
+from prompts.sections.dependencies import build_workspace_dependencies_section
 from prompts.sections.environment import build_environment_section
 from prompts.sections.git_status import (
     GitSnapshot,
@@ -145,6 +147,10 @@ def build_prompt(
             build_tool_guidance_section(tool_names, deferred),
         ]
     )
+    command_tools = bool(tool_names and {"run_command", "start_process"} & tool_names)
+    dependencies = build_workspace_dependencies_section(command_tools=command_tools)
+    if dependencies is not None:
+        sections.append(dependencies)
     git_section = build_git_status_section(git_snapshot)
     if git_section is not None:
         sections.append(git_section)

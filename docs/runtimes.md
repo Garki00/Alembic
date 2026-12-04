@@ -29,6 +29,8 @@ CPython includes pip, venv, SSL and the normal standard library. pnpm's launcher
 
 `tools/env.py` filters inherited and override environment variables before adding bundled paths. Model API credentials are not inherited. The Windows sandbox leaves reads unrestricted, so the fixed application bundle stays readable. No model-provided runtime directory is accepted.
 
+When a command tool (`run_command` or `start_process`) is available, the system prompt contains a `# Workspace dependencies` section with the absolute paths and versions of the bundled Python, Node.js and pnpm binaries. This section is implicit: it is not a model-callable tool, has no settings card, and resolves the same frozen path as command execution, so it remains correct in an installed distribution. The Windows sandbox also adds a read/execute ACE for the runtime root and the current user when it prepares a command; without that grant, Python cannot load its DLLs under the write-restricted token. `sandbox_access` can grant the same read-only access to another existing directory after user approval.
+
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p runtimes_test.py
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p env_test.py

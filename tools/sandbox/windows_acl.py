@@ -15,6 +15,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes as wt
 import hashlib
+import logging
 import os
 import shutil
 import struct
@@ -35,6 +36,7 @@ from tools.sandbox.base import (
 from tools.winjob import WindowsJob
 
 _IS_WINDOWS = os.name == "nt"
+logger = logging.getLogger(__name__)
 
 _CREATE_UNICODE_ENVIRONMENT = 0x00000400
 _CREATE_NO_WINDOW = 0x08000000
@@ -62,6 +64,8 @@ _CONTAINER_INHERIT_ACE = 0x2
 _OBJECT_INHERIT_ACE = 0x1
 _SUB_CONTAINERS_AND_OBJECTS_INHERIT = 0x3
 _FILE_GENERIC_WRITE = 0x120116
+_FILE_GENERIC_READ = 0x120089
+_FILE_GENERIC_EXECUTE = 0x1200A0
 _DELETE = 0x00010000
 _FILE_DELETE_CHILD = 0x00000040
 _WRITE_OWNER = 0x00080000
@@ -861,6 +865,57 @@ class WindowsAclSandbox:
         self._temp_dirs: list[Path] = []
         self._probe_error = ""
         self._probe_reason = ""
+        self._read_grants: set[str] = set()
+        self._runtime_read_granted = False
+
+    def grant_read(self, path: Path, *, session_id: str = "default") -> Path:
+        """Grant the sandbox read/execute access to one existing directory.
+
+        The ACE is added for the current user, so the normal token check passes
+        while the write-restricted checks still only allow workspace and temp
+        writes. Access is additive and remains for later commands in this
+        process; callers must present a user-approved path.
+        """
+        del session_id  # Grants are effective for the whole backend process.
+        root = Path(path).expanduser().resolve()
+        if not root.is_dir():
+            raise sandbox_unavailable(f"目录不存在：{root}")
+        key = os.path.normcase(str(root))
+        with self._lock:
+            if key in self._read_grants:
+                return root
+        _add_allow_ace(
+            root,
+            _user_sid_bytes(),
+            _FILE_GENERIC_READ | _FILE_GENERIC_EXECUTE,
+            _SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+        )
+        with self._lock:
+            self._read_grants.add(key)
+        return root
+
+    def _ensure_runtime_read(self) -> None:
+        """Make the app-owned runtime readable by the command sandbox."""
+        if self._runtime_read_granted:
+            return
+        self._runtime_read_granted = True
+        try:
+            from tools.runtimes import runtime_paths, runtime_root
+
+            if not runtime_paths():
+                return
+            _add_allow_ace(
+                runtime_root(),
+                _user_sid_bytes(),
+                _FILE_GENERIC_READ | _FILE_GENERIC_EXECUTE,
+                _SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+            )
+        except Exception as exc:
+            # The bundle may already be readable or the process may lack
+            # WRITE_DAC; commands still run, but a bundled Python that needs to
+            # load its DLLs can fail. Do not turn an optional ACL repair into a
+            # sandbox-wide outage.
+            logger.warning("Could not grant read access to the runtime bundle: %s", exc)
 
     def _workspace_grants(self, root: Path) -> tuple[str, bytes]:
         sid = workspace_write_sid(root)
@@ -936,6 +991,7 @@ class WindowsAclSandbox:
             raise sandbox_unavailable(
                 "命令沙盒不可用：" + (self._probe_error or "当前平台没有可用的沙盒后端。"),
             )
+        self._ensure_runtime_read()
         root = policy.workspace.resolve()
         if not root.is_dir():
             raise sandbox_unavailable(f"工作区不存在：{root}")

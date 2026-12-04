@@ -109,6 +109,28 @@ md.renderer.rules.link_open = (tokens, idx, options, _env, self) => {
 }
 
 const XHTML_NAMESPACE = 'http://www.w3.org/1999/xhtml'
+const SVG_NAMESPACE = 'http://www.w3.org/2000/svg'
+
+function elementProps(element: Element): Record<string, string | boolean> {
+  const props: Record<string, string | boolean> = {}
+  for (const attribute of Array.from(element.attributes)) {
+    props[attribute.name] = attribute.value
+  }
+  if (element.tagName === 'INPUT') {
+    props.checked = element.hasAttribute('checked')
+    props.disabled = element.hasAttribute('disabled')
+  }
+  return props
+}
+
+function convertChildren(element: Element, mermaidCounter: { value: number }): VNodeChild[] {
+  const children: VNodeChild[] = []
+  for (const child of Array.from(element.childNodes)) {
+    const converted = convertNode(child, mermaidCounter)
+    if (converted !== null) children.push(converted)
+  }
+  return children
+}
 
 function convertNode(node: Node, mermaidCounter: { value: number }): VNodeChild | null {
   if (node.nodeType === Node.TEXT_NODE) return node.textContent || ''
@@ -118,25 +140,27 @@ function convertNode(node: Node, mermaidCounter: { value: number }): VNodeChild 
     const key = `mermaid-${mermaidCounter.value += 1}`
     return h(MermaidBlock, { code: element.textContent || '', key })
   }
-  // SVG and MathML need their real namespace; keep sanitized foreign content as
-  // one scoped fragment instead of creating HTML elements with those tag names.
+  // KaTeX uses inline SVG for radicals, stretchy braces and other glyphs whose
+  // layout depends on the exact parent box. Wrapping them in RawHtml's extra
+  // span breaks CSS `height: inherit`, collapsing the glyph to a hairline.
+  // Recreate SVG nodes directly so Vue keeps the real SVG namespace.
+  if (element.namespaceURI === SVG_NAMESPACE) {
+    return h(
+      element.tagName.toLowerCase(),
+      elementProps(element),
+      convertChildren(element, mermaidCounter),
+    )
+  }
+  // Other foreign content (MathML) stays as one scoped fragment; it is hidden
+  // from the visual layer by KaTeX's own CSS, so the wrapper is harmless.
   if (element.namespaceURI && element.namespaceURI !== XHTML_NAMESPACE) {
     return h(RawHtml, { html: element.outerHTML })
   }
-  const props: Record<string, string | boolean> = {}
-  for (const attribute of Array.from(element.attributes)) {
-    props[attribute.name] = attribute.value
-  }
-  if (element.tagName === 'INPUT') {
-    props.checked = element.hasAttribute('checked')
-    props.disabled = element.hasAttribute('disabled')
-  }
-  const children: VNodeChild[] = []
-  for (const child of Array.from(element.childNodes)) {
-    const converted = convertNode(child, mermaidCounter)
-    if (converted !== null) children.push(converted)
-  }
-  return h(element.tagName.toLowerCase(), props, children)
+  return h(
+    element.tagName.toLowerCase(),
+    elementProps(element),
+    convertChildren(element, mermaidCounter),
+  )
 }
 
 function htmlToNodes(html: string): VNodeChild[] {

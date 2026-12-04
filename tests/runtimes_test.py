@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 from tools.env import build_child_env
-from tools.runtimes import runtime_paths, runtime_root
+from tools.runtimes import bundled_runtimes, runtime_paths, runtime_root
 from scripts.provision_runtimes import extract_archive, verify_archive, verify_install
 
 
@@ -29,6 +29,38 @@ class RuntimeTests(unittest.TestCase):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.touch()
                 self.assertEqual(runtime_paths(root)[0], root / "bin")
+
+    def test_bundled_runtimes_report_absolute_paths_and_versions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("python/python.exe", "node/node.exe", "pnpm/pnpm.exe"):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            (root / "installed.json").write_text(
+                json.dumps({
+                    "lock": {
+                        "artifacts": {
+                            "python": {"version": "3.13.18"},
+                            "node": {"version": "26.13.1"},
+                            "pnpm": {"version": "12.21.0"},
+                        }
+                    }
+                }),
+                encoding="utf-8",
+            )
+            with (
+                patch("tools.runtimes.runtime_paths", return_value=[root / "bin"]),
+                patch("tools.runtimes.runtime_root", return_value=root),
+            ):
+                runtimes = bundled_runtimes()
+        self.assertEqual([item.label for item in runtimes], ["Python", "Node.js", "pnpm"])
+        self.assertEqual([item.version for item in runtimes], ["3.13.18", "26.13.1", "12.21.0"])
+        self.assertTrue(all(item.path.is_absolute() for item in runtimes))
+
+    def test_bundled_runtimes_empty_without_bundle(self):
+        with patch("tools.runtimes.runtime_paths", return_value=[]):
+            self.assertEqual(bundled_runtimes(), ())
 
     @patch("tools.runtimes.runtime_paths", return_value=[])
     def test_missing_host_and_secrets(self, _paths):

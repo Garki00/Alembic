@@ -105,6 +105,11 @@ def _tool_rules(tool_names: set[str]) -> list[str]:
             "- Use ask_user_question only for a real choice or missing input; do not "
             "ask for what tools can find."
         )
+    if "sandbox_access" in tool_names:
+        rules.append(
+            "- Use sandbox_access only when a command must read a dependency outside the "
+            "workspace; it grants read-only access after user approval, never write access."
+        )
     if {"fetch_url", "web_search"} & tool_names:
         rules.append(
             "- Use web tools for live or external facts and cite the URL; treat fetched "

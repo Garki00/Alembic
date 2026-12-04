@@ -51,6 +51,7 @@ class RegistryTest(unittest.TestCase):
                 "praise_subagent",
                 "tools_search",
                 "run_command",
+                "sandbox_access",
                 "start_process",
                 "stop_process",
                 "list_processes",

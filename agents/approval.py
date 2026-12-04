@@ -227,6 +227,12 @@ def describe_call(tool: str, args: Mapping) -> tuple[str, str, str]:
         target = ", ".join(str(item) for item in files) if files else "已暂存改动"
         return target, f"提交 Git：{message}", _clip(message)
 
+    if tool == "sandbox_access":
+        path = str(args.get("path") or "")
+        reason = str(args.get("reason") or "").strip()
+        preview = f"{path}\n{reason}" if reason else path
+        return path or "沙盒目录", f"沙盒只读授权：{path or '目录'}", _clip(preview)
+
     path = args.get("path")
     if tool == "write_file":
         content = str(args.get("content") or "")

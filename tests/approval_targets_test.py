@@ -54,6 +54,7 @@ class ApprovalTargetTest(unittest.TestCase):
             "download_file",
             "generate_image",
             "git_commit",
+            "sandbox_access",
         ):
             args = {"command": "echo x"} if name in {"start_process", "stop_process"} else {}
             self.assertEqual(evaluate(name, args, mode="build").behavior, "ask", name)
@@ -72,6 +73,19 @@ class ApprovalTargetTest(unittest.TestCase):
         # URL fetching is a read that still asks: the network target is user-visible.
         self.assertEqual(
             evaluate("fetch_url", {"url": "https://example.com"}, mode="build").behavior,
+            "ask",
+        )
+
+    def test_sandbox_access_summary_names_the_directory(self):
+        target, summary, preview = describe_call(
+            "sandbox_access",
+            {"path": r"D:\assets", "reason": "read sprite sheets"},
+        )
+        self.assertEqual(target, r"D:\assets")
+        self.assertIn("沙盒只读授权", summary)
+        self.assertIn("read sprite sheets", preview)
+        self.assertEqual(
+            evaluate("sandbox_access", {"path": r"D:\assets"}, mode="yolo").behavior,
             "ask",
         )
 
