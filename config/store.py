@@ -100,11 +100,29 @@ class _JsonFile:
                 self._stamp = None
                 return json.loads(json.dumps(default))
             try:
-                data = json.loads(self.path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                data = json.loads(json.dumps(default))
+                raw = self.path.read_text(encoding="utf-8")
+            except OSError:
+                # 读失败通常是另一个进程正在替换文件（Windows 共享冲突）：不能把
+                # 已经拿到的好配置换成默认值，否则供应商/偏好会在内存里静默清空。
+                # 不推进戳记，下一次 load 会重试。
+                if self._cached is None:
+                    self._cached = json.loads(json.dumps(default))
+                    self._stamp = None
+                return json.loads(json.dumps(self._cached))
+            try:
+                data = json.loads(raw)
+            except ValueError:
+                # 内容确实是坏的（含非 UTF-8）：同样不能覆盖好缓存；推进戳记，
+                # 避免每次 load 都去读同一份坏内容，等文件再变时重试。
+                if self._cached is None:
+                    self._cached = json.loads(json.dumps(default))
+                self._stamp = stamp
+                return json.loads(json.dumps(self._cached))
             if not isinstance(data, dict):
-                data = json.loads(json.dumps(default))
+                if self._cached is None:
+                    self._cached = json.loads(json.dumps(default))
+                self._stamp = stamp
+                return json.loads(json.dumps(self._cached))
             self._cached = data
             self._stamp = stamp
             return json.loads(json.dumps(data))

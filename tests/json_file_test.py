@@ -92,6 +92,32 @@ class JsonFileReloadTest(unittest.TestCase):
         self.write({"value": 5})
         self.assertEqual(store.load({"fallback": True})["value"], 5)
 
+    def test_read_error_keeps_last_good_cache(self) -> None:
+        """A transient read failure must not reset the store to defaults."""
+        self.write({"value": 1})
+        store = _JsonFile(self.path)
+        self.assertEqual(store.load({})["value"], 1)
+
+        # 另一个进程正在替换文件时读取可能失败（共享冲突）
+        self.write({"value": 2})
+        with patch.object(Path, "read_text", side_effect=OSError("sharing violation")):
+            self.assertEqual(store.load({"fallback": True})["value"], 1)
+
+        # 失败不推进戳记，下一次还能读到新内容
+        self.assertEqual(store.load({})["value"], 2)
+
+    def test_corrupt_external_write_keeps_last_good_cache(self) -> None:
+        """A corrupt file written by someone else must not wipe the good state."""
+        self.write({"value": 1})
+        store = _JsonFile(self.path)
+        self.assertEqual(store.load({})["value"], 1)
+
+        self.path.write_text("{ not json", encoding="utf-8")
+        self.assertEqual(store.load({"fallback": True})["value"], 1)
+
+        self.write({"value": 3})
+        self.assertEqual(store.load({})["value"], 3)
+
     def test_write_failure_keeps_in_memory_state(self) -> None:
         """On a read-only directory the in-memory state must survive the next load."""
         store = _JsonFile(self.path)
