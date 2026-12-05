@@ -1,10 +1,17 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { api, errorMessage } from '../api/client'
+import { useChatStore } from '../stores/chat'
+import { useUiStore } from '../stores/ui'
+import { useWorkspaceStore } from '../stores/workspace'
 import type { GeneratedImage } from '../types/chat'
 import ImageLightbox from './ImageLightbox.vue'
 
 const props = defineProps<{ image: GeneratedImage }>()
+
+const chat = useChatStore()
+const ui = useUiStore()
+const workspace = useWorkspaceStore()
 
 const src = ref('')
 const loaded = ref(false)
@@ -43,6 +50,23 @@ function openPreview(): void {
   if (src.value) previewOpen.value = true
 }
 
+async function sendEdit(text: string): Promise<void> {
+  if (!props.image.path) return
+  if (chat.streaming || chat.runningSessionId) {
+    ui.showToast('当前对话仍在生成，请稍后再发送', true)
+    return
+  }
+  previewOpen.value = false
+  await chat.send(text, workspace.activeWorkspaceId || undefined, {
+    attachments: [{
+      name: fileName.value,
+      path: props.image.path,
+      size: 0,
+      kind: 'image',
+    }],
+  })
+}
+
 onMounted(loadImage)
 watch(() => props.image.path, loadImage)
 </script>
@@ -73,6 +97,7 @@ watch(() => props.image.path, loadImage)
       :name="fileName"
       actions
       @close="previewOpen = false"
+      @edit-send="sendEdit"
     />
   </figure>
 </template>
