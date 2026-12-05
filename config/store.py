@@ -63,19 +63,41 @@ def _resolve(path: str | Path) -> Path:
 
 
 class _JsonFile:
-    """Minimal JSON file store: lazy loading, atomic writes, thread safety."""
+    """Minimal JSON file store: lazy loading, atomic writes, thread safety.
+
+    Reloads when the file changes underneath us: each ``load`` compares the
+    file's ``(mtime_ns, size)`` with the stamp taken when the cache was filled.
+    Writes keep using a temporary file plus ``os.replace``, so a reader only
+    ever sees a complete file.
+    """
 
     def __init__(self, path: str | Path) -> None:
         self.path = _resolve(path)
         self._lock = threading.RLock()
         self._cached: dict[str, Any] | None = None
+        # 缓存对应的 (mtime_ns, size)；None 表示磁盘上没有这个文件
+        self._stamp: tuple[int, int] | None = None
+        # 上一次写入失败：此时内存态比磁盘新，不能让磁盘内容覆盖它
+        self._dirty = False
+
+    def _disk_stamp(self) -> tuple[int, int] | None:
+        try:
+            info = self.path.stat()
+        except OSError:
+            return None
+        return (info.st_mtime_ns, info.st_size)
 
     def load(self, default: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
-            if self._cached is not None:
+            # 迁移 Rust 网关期间会有两个进程读写同一批配置文件；以前“读过一次
+            # 就永远用内存那份”会让 Python 看不到另一个进程刚写入的值，表现为
+            # “设置保存了但不生效”。戳记变了就重读。
+            stamp = self._disk_stamp()
+            if self._cached is not None and (self._dirty or stamp == self._stamp):
                 return json.loads(json.dumps(self._cached))
-            if not self.path.exists():
+            if stamp is None:
                 self._cached = json.loads(json.dumps(default))
+                self._stamp = None
                 return json.loads(json.dumps(default))
             try:
                 data = json.loads(self.path.read_text(encoding="utf-8"))
@@ -84,6 +106,7 @@ class _JsonFile:
             if not isinstance(data, dict):
                 data = json.loads(json.dumps(default))
             self._cached = data
+            self._stamp = stamp
             return json.loads(json.dumps(data))
 
     def save(self, data: dict[str, Any]) -> None:
@@ -95,8 +118,12 @@ class _JsonFile:
                 tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
                 os.replace(tmp, self.path)
             except OSError:
-                # 只读环境：保留内存态即可，不阻断请求
-                pass
+                # 只读环境：保留内存态即可，不阻断请求。标记 dirty 是为了让
+                # 下一次 load 仍然用这份内存态，而不是拿磁盘上的旧内容覆盖它。
+                self._dirty = True
+                return
+            self._dirty = False
+            self._stamp = self._disk_stamp()
 
 
 # ---------------------------------------------------------------------------

@@ -190,6 +190,6 @@
 - `docs/packaging.md`：安装包结构、构建、安装/卸载与故障排查。
 - `docs/models.md`：上游协议（含 Responses）、模型类型、生图工具与图片事件。
 - `docs/subagents.md`：子代理类型、运行语义、事件与接口。
-- `docs/rust-core-migration.md`：Rust 核心 + TypeScript 外壳迁移计划；改核心实现语言或进程契约时同步。
+- `docs/rust-core-migration.md`：Python 后端到 Rust 的绞杀者迁移计划（Rust 网关 + 逐路由接管，目标是产出可分发的 Rust 单二进制）；含第 8.2 节发布前检查清单。改核心实现语言、进程契约、路由、数据文件所有权或数据格式版本时同步。
 - `docs/extensions.md`：插件、MCP 与 Skills；`docs/runtimes.md`：内置运行时版本与校验。
 - 接口、工具或安装步骤变化时同步对应文档；工具清单以各模块的 `TOOL_ENTRIES` 为准，由 `tools/registry.py` 汇总，不在多处维护副本。
