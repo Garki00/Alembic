@@ -46,6 +46,7 @@ from agents.loop_guard import (
 )
 from config.permission_rules import PermissionRulesStore, PermissionRuleset, load_project_rules
 from agents.compaction import PrefixSummarizer
+from agents.model_usage import stabilize_stream_usage
 from agents.react import ReActAgent
 
 
@@ -145,10 +146,12 @@ def build_model() -> ChatDeepSeek:
         raise RuntimeError("缺少 DEEPSEEK_API_KEY，请在 .env 中配置后再运行。")
     if not settings.model_name:
         raise RuntimeError("缺少 MODEL_NAME，请在 .env 中填写模型名称后再运行。")
-    return ChatDeepSeek(
-        model=settings.model_name,
-        temperature=0,
-        api_key=settings.deepseek_api_key,
+    return stabilize_stream_usage(
+        ChatDeepSeek(
+            model=settings.model_name,
+            temperature=0,
+            api_key=settings.deepseek_api_key,
+        )
     )
 
 

@@ -13,6 +13,7 @@ from langchain_deepseek import ChatDeepSeek
 from langchain_openai import ChatOpenAI
 
 from agents.anthropic_messages import ChatAnthropicMessages
+from agents.model_usage import stabilize_stream_usage
 from agents.responses_messages import ChatResponses
 from config.store import ModelConfig
 
@@ -114,25 +115,29 @@ def create_chat_model(model_cfg: ModelConfig):
         raise RuntimeError("自定义供应商需要填写 Base URL（例如 https://api.example.com/v1）。")
 
     if api_mode == API_MODE_ANTHROPIC:
-        return ChatAnthropicMessages(
-            model_name=model_cfg.model,
-            api_key=model_cfg.api_key,
-            base_url=base_url,
-            temperature=model_cfg.temperature,
-            max_tokens=int(model_cfg.max_output_tokens or 8192),
+        return stabilize_stream_usage(
+            ChatAnthropicMessages(
+                model_name=model_cfg.model,
+                api_key=model_cfg.api_key,
+                base_url=base_url,
+                temperature=model_cfg.temperature,
+                max_tokens=int(model_cfg.max_output_tokens or 8192),
+            )
         )
 
     thinking = (model_cfg.thinking or "none").strip().lower()
     reasoning = bool(model_cfg.supports_reasoning) and thinking in {"low", "high", "max"}
 
     if api_mode == API_MODE_RESPONSES:
-        return ChatResponses(
-            model_name=model_cfg.model,
-            api_key=model_cfg.api_key,
-            base_url=base_url,
-            temperature=model_cfg.temperature,
-            max_tokens=int(model_cfg.max_output_tokens or 8192),
-            reasoning_effort=thinking if reasoning else "none",
+        return stabilize_stream_usage(
+            ChatResponses(
+                model_name=model_cfg.model,
+                api_key=model_cfg.api_key,
+                base_url=base_url,
+                temperature=model_cfg.temperature,
+                max_tokens=int(model_cfg.max_output_tokens or 8192),
+                reasoning_effort=thinking if reasoning else "none",
+            )
         )
 
     kwargs: dict[str, Any] = {
@@ -148,5 +153,5 @@ def create_chat_model(model_cfg: ModelConfig):
         kwargs["reasoning_effort"] = thinking
 
     if provider == "deepseek" and api_mode == API_MODE_OPENAI:
-        return ChatDeepSeek(**kwargs)
-    return ChatOpenAI(**kwargs)
+        return stabilize_stream_usage(ChatDeepSeek(**kwargs))
+    return stabilize_stream_usage(ChatOpenAI(**kwargs))

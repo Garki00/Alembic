@@ -10,7 +10,9 @@
 | `anthropic` | `POST {base}/v1/messages` | `ChatAnthropicMessages`，带显式缓存断点 |
 | `openai-responses` | `POST {base}/v1/responses` | `ChatResponses` |
 
-实现位置：`agents/model_factory.py` 负责解析模式、Base URL 和客户端；`config/store.py` 负责持久化与取值。
+实现位置：`agents/model_factory.py` 负责解析模式、Base URL 和客户端；`config/store.py` 负责持久化与取值；`agents/model_usage.py` 归一化流式用量。
+
+OpenAI 兼容的流式响应通常只在最后一个分片上报 `usage`，但个别供应商（例如 SiliconFlow 的 Qwen）会在每个分片重复携带提示词用量并累加输出。LangChain 合并分片时会相加这些用量，客户端只保留最后一个分片的样本，避免提示词被分片数乘大。
 
 ### Responses 适配
 

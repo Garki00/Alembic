@@ -844,6 +844,22 @@ class CreateChatModelTest(unittest.TestCase):
         cfg.max_output_tokens = 4096
         self.assertEqual(create_chat_model(cfg).max_tokens, 4096)
 
+    def test_streamed_usage_is_normalized(self):
+        from config.store import ModelConfig
+        from web.runtime import create_chat_model
+
+        model = create_chat_model(
+            ModelConfig(
+                id="m",
+                name="m",
+                provider="siliconflow",
+                model="Qwen/Qwen3.5-4B",
+                base_url="https://api.siliconflow.cn/v1",
+                api_key="sk-test",
+            )
+        )
+        self.assertTrue(getattr(model, "_alembic_usage_stabilized", False))
+
 
 if __name__ == "__main__":
     unittest.main()
