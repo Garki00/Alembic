@@ -10,6 +10,7 @@ import footnote from 'markdown-it-footnote'
 import superscript from 'markdown-it-sup'
 import subscript from 'markdown-it-sub'
 import DOMPurify from 'dompurify'
+import CodeBlock from '../components/CodeBlock.vue'
 import MermaidBlock from '../components/MermaidBlock.vue'
 import RawHtml from '../components/RawHtml.vue'
 
@@ -22,6 +23,24 @@ const md = new MarkdownIt({
 
 const interop = <T,>(plugin: T): T => (plugin as unknown as { default?: T }).default ?? plugin
 
+/** One fenced code block held outside the sanitized HTML while it is converted to a component. */
+interface CodeBlockData {
+  language: string
+  code: string
+}
+
+interface MarkdownEnv {
+  codeBlocks?: CodeBlockData[]
+  [key: string]: unknown
+  [key: symbol]: unknown
+}
+
+interface RenderContext {
+  mermaidCounter: { value: number }
+  blockCounter: { value: number }
+  codeBlocks: readonly CodeBlockData[]
+}
+
 md.use(interop(katex), {
   throwOnError: false,
   enableMathBlockInHtml: true,
@@ -33,7 +52,7 @@ md.use(interop(superscript))
 md.use(interop(subscript))
 
 const purifyConfig = {
-  ADD_ATTR: ['data-file', 'target'],
+  ADD_ATTR: ['data-file', 'data-code-block', 'target'],
   USE_PROFILES: { html: true, mathMl: true, svg: true },
   FORBID_TAGS: ['style', 'script', 'iframe', 'object', 'embed', 'form'],
   // Keep links to safe schemes and relative anchors; data: links are not needed.
@@ -48,8 +67,16 @@ md.renderer.rules.fence = (tokens, idx, options, env, self) => {
   if (language === 'mermaid') {
     return `<div class="mermaid">${escapeHtml(token.content)}</div>`
   }
-  if (defaultFence) return defaultFence(tokens, idx, options, env, self)
-  return `<pre><code>${escapeHtml(token.content)}</code></pre>`
+  // Carry code through an index instead of an attribute: the fence body can be
+  // arbitrarily large, and Vue renders the copyable block as a component.
+  const holder = env as MarkdownEnv | undefined
+  if (holder === undefined) {
+    if (defaultFence) return defaultFence(tokens, idx, options, env, self)
+    return `<pre><code>${escapeHtml(token.content)}</code></pre>`
+  }
+  const blocks = holder.codeBlocks ?? (holder.codeBlocks = [])
+  const index = blocks.push({ language, code: token.content }) - 1
+  return `<div data-code-block="${index}"></div>`
 }
 
 function escapeHtml(text: string): string {
@@ -123,22 +150,46 @@ function elementProps(element: Element): Record<string, string | boolean> {
   return props
 }
 
-function convertChildren(element: Element, mermaidCounter: { value: number }): VNodeChild[] {
+function convertChildren(element: Element, context: RenderContext): VNodeChild[] {
   const children: VNodeChild[] = []
   for (const child of Array.from(element.childNodes)) {
-    const converted = convertNode(child, mermaidCounter)
+    const converted = convertNode(child, context)
     if (converted !== null) children.push(converted)
   }
   return children
 }
 
-function convertNode(node: Node, mermaidCounter: { value: number }): VNodeChild | null {
+function convertNode(node: Node, context: RenderContext): VNodeChild | null {
   if (node.nodeType === Node.TEXT_NODE) return node.textContent || ''
   if (node.nodeType !== Node.ELEMENT_NODE) return null
   const element = node as Element
   if (element.classList.contains('mermaid')) {
-    const key = `mermaid-${mermaidCounter.value += 1}`
+    const key = `mermaid-${context.mermaidCounter.value += 1}`
     return h(MermaidBlock, { code: element.textContent || '', key })
+  }
+  const codeIndex = element.getAttribute('data-code-block')
+  if (codeIndex !== null) {
+    const block = context.codeBlocks[Number(codeIndex)]
+    if (block === undefined) return null
+    return h(CodeBlock, {
+      language: block.language,
+      code: block.code,
+      key: `code-${codeIndex}`,
+    })
+  }
+  // Indented fences and raw HTML <pre><code> blocks reach the renderer without
+  // the fence hook; keep the same header and copy action for them.
+  if (element.tagName === 'PRE') {
+    const codeElement = Array.from(element.children).find((child) => child.tagName === 'CODE')
+    if (codeElement !== undefined) {
+      const className = codeElement.getAttribute('class') || ''
+      const match = /(?:^|\s)(?:language|lang)-([\w.+-]+)/i.exec(className)
+      return h(CodeBlock, {
+        language: match ? match[1].toLowerCase() : '',
+        code: codeElement.textContent || '',
+        key: `pre-${context.blockCounter.value += 1}`,
+      })
+    }
   }
   // KaTeX uses inline SVG for radicals, stretchy braces and other glyphs whose
   // layout depends on the exact parent box. Wrapping them in RawHtml's extra
@@ -148,7 +199,7 @@ function convertNode(node: Node, mermaidCounter: { value: number }): VNodeChild 
     return h(
       element.tagName.toLowerCase(),
       elementProps(element),
-      convertChildren(element, mermaidCounter),
+      convertChildren(element, context),
     )
   }
   // Other foreign content (MathML) stays as one scoped fragment; it is hidden
@@ -159,17 +210,16 @@ function convertNode(node: Node, mermaidCounter: { value: number }): VNodeChild 
   return h(
     element.tagName.toLowerCase(),
     elementProps(element),
-    convertChildren(element, mermaidCounter),
+    convertChildren(element, context),
   )
 }
 
-function htmlToNodes(html: string): VNodeChild[] {
+function htmlToNodes(html: string, context: RenderContext): VNodeChild[] {
   const template = document.createElement('template')
   template.innerHTML = html
   const nodes: VNodeChild[] = []
-  const counter = { value: 0 }
   for (const child of Array.from(template.content.childNodes)) {
-    const converted = convertNode(child, counter)
+    const converted = convertNode(child, context)
     if (converted !== null) nodes.push(converted)
   }
   return nodes
@@ -180,8 +230,12 @@ export function renderMarkdownNodes(source: unknown): VNodeChild[] {
   if (!source) return []
   const normalized = String(source).replace(/\u0000/g, '').replace(/\r\n?/g, '\n')
   try {
-    const rendered = md.render(normalized)
-    return htmlToNodes(DOMPurify.sanitize(rendered, purifyConfig))
+    const env: MarkdownEnv = {}
+    const rendered = md.render(normalized, env)
+    return htmlToNodes(
+      DOMPurify.sanitize(rendered, purifyConfig),
+      { mermaidCounter: { value: 0 }, blockCounter: { value: 0 }, codeBlocks: env.codeBlocks ?? [] },
+    )
   } catch {
     // Never inject unsanitized text when parsing fails.
     return [normalized]
