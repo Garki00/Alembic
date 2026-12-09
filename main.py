@@ -25,6 +25,7 @@ from agents.agent import (
 )
 from agents.approval import ApprovalPolicy
 from agents.context import ChatSession, SessionStore, TurnResult, message_text
+from agents.usage import format_hit_percent
 from config.settings import settings
 from config.storage import ensure_storage
 from tools.context import SessionRef
@@ -138,9 +139,11 @@ class ChatCLI:
         source = "API 用量" if stats["token_source"] == "provider" else "本地估算"
         usage = stats.get("usage") or {}
         hit = usage.get("hit_rate")
+        read = int(usage.get("cache_read_tokens", 0))
+        prompt = int(usage.get("prompt_tokens", 0))
         cache = (
-            f"；缓存命中 {hit * 100:.1f}%"
-            f"（读取 {usage.get('cache_read_tokens', 0)} / 提示 {usage.get('prompt_tokens', 0)} tokens，"
+            f"；缓存命中 {format_hit_percent(read, prompt)}"
+            f"（读取 {read} / 提示 {prompt} tokens，"
             f"{usage.get('requests', 0)} 次请求）"
             if isinstance(hit, (int, float))
             else "；缓存命中 未知（提供方未上报）"
@@ -164,7 +167,7 @@ class ChatCLI:
         usage = result.usage
         cache = (
             f"，缓存读取 {usage.cache_read_tokens}/{usage.prompt_tokens} tokens"
-            f"（{usage.hit_rate * 100:.1f}%）"
+            f"（{format_hit_percent(int(usage.cache_read_tokens or 0), usage.prompt_tokens)}）"
             if usage.hit_rate is not None
             else "，缓存读取 未知"
         )

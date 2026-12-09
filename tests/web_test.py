@@ -2,6 +2,8 @@
 
 import json
 import shutil
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -573,7 +575,86 @@ class WebWorkspaceTest(unittest.TestCase):
         self.assertAlmostEqual(done["usage"]["hit_rate"], 0.9)
         self.assertEqual(done["session_usage"]["cache_read_tokens"], 900)
         self.assertEqual(done["session_usage"]["requests"], 1)
+        self.assertGreater(done["context_window"], 0)
         self.assertEqual(history["usage"]["cache_read_tokens"], 900)
+        self.assertEqual(history["context_window"], done["context_window"])
+
+    def test_chat_stream_finishes_before_a_slow_title_request(self):
+        """The title request runs after the turn is durable and the SSE stream is closed."""
+        self.create_provider()
+        self.create_workspace()
+        entered = threading.Event()
+        release = threading.Event()
+
+        class TitleModel:
+            def invoke(self, prompt):
+                entered.set()
+                release.wait(5)
+                return AIMessage(content="延迟标题")
+
+        class SlowSummarizer:
+            replays_prefix = True
+
+            def __init__(self) -> None:
+                self.model = TitleModel()
+
+        original = self.app.state.runtime_factory
+        self.app.state.runtime_factory = lambda *args, **kwargs: (
+            StubCacheStreamAgent(),
+            SlowSummarizer(),
+        )
+        try:
+            session = self.client.post("/api/sessions", json={}).json()["session"]
+            started = time.monotonic()
+            events: list[tuple[str, dict]] = []
+            with self.client.stream(
+                "POST",
+                "/api/chat",
+                json={"session_id": session["id"], "message": "你好"},
+            ) as response:
+                buffer = ""
+                for chunk in response.iter_text():
+                    buffer += chunk
+                    while "\n\n" in buffer:
+                        raw, buffer = buffer.split("\n\n", 1)
+                        event, data = "message", ""
+                        for line in raw.splitlines():
+                            if line.startswith("event:"):
+                                event = line[6:].strip()
+                            elif line.startswith("data:"):
+                                data += line[5:].strip()
+                        if data:
+                            events.append((event, json.loads(data)))
+            elapsed = time.monotonic() - started
+
+            self.assertIn("done", [kind for kind, _ in events])
+            self.assertLess(elapsed, 3)
+            self.assertTrue(entered.wait(2))
+            history = self.client.get(
+                f"/api/sessions/{session['id']}/messages"
+            ).json()
+            self.assertEqual(
+                [item["role"] for item in history["messages"]],
+                ["user", "assistant"],
+            )
+
+            release.set()
+            deadline = time.monotonic() + 3
+            title = ""
+            while time.monotonic() < deadline:
+                listed = self.client.get("/api/sessions").json()["sessions"]
+                row = next(
+                    (item for item in listed if item["id"] == session["id"]), None
+                )
+                if row is not None:
+                    title = row["title"]
+                    if title == "延迟标题":
+                        break
+                time.sleep(0.05)
+            self.assertEqual(title, "延迟标题")
+        finally:
+            release.set()
+            self.app.state.runtime_factory = original
 
     def test_chat_stream_exposes_thought_as_sse_event(self):
         """Thought content needed for work steps must arrive at the frontend as a standalone SSE event."""

@@ -436,10 +436,19 @@ def _context_limit(model_cfg=None) -> int:
     """Context compaction trigger for the active model; prefer the model's own window."""
     if settings.max_context_tokens:
         return int(settings.max_context_tokens)
-    window = int(getattr(model_cfg, "context_length", 0) or settings.model_context_window)
+    window = _context_window(model_cfg)
     output = int(getattr(model_cfg, "max_output_tokens", 0) or 0) or None
     trigger, _retain = context_budget(window, output)
     return trigger
+
+
+def _context_window(model_cfg=None) -> int:
+    """Model context capacity used as the denominator of the occupancy reading."""
+    return int(
+        getattr(model_cfg, "context_length", 0)
+        or settings.model_context_window
+        or 0
+    )
 
 
 def _safe_attachment_name(raw: str) -> str:
@@ -1028,7 +1037,7 @@ def create_app(
         store, _role = role_session_store(role_id)
         model_messages, meta = store.load(session_id)
         display_messages = store.load_display(session_id) or model_messages
-        tokens, token_source = context_tokens(model_messages)
+        tokens, token_source = context_tokens(model_messages, meta.context_anchor)
         return {
             "session_id": session_id,
             "messages": _serialize_messages(display_messages),
@@ -1038,6 +1047,7 @@ def create_app(
             "tokens": tokens,
             "token_source": token_source,
             "max_tokens": _context_limit(models.active()),
+            "context_window": _context_window(models.active()),
             "usage": SessionUsage.from_dict(meta.usage).to_dict(),
         }
 
@@ -1103,40 +1113,44 @@ def create_app(
             summarizer=summarizer,
             model_context_window=role_model.context_length or settings.model_context_window,
             max_output_tokens=role_model.max_output_tokens or None,
+            defer_title=True,
+            title_lock=app.state.locks[session_id],
         )
 
         def stream():
             yield _sse("meta", {"session_id": session_id, "role_id": role_id})
             try:
-                for kind, data in session.ask_stream(message):
-                    if kind == "done":
-                        stats = session.stats()
-                        yield _sse(
-                            "done",
-                            {
-                                "session_id": session_id,
-                                "role_id": role_id,
-                                "text": data.text,
-                                "tokens": data.context_tokens,
-                                "token_source": data.token_source,
-                                "max_tokens": stats["max_tokens"],
-                                "messages": len(session.messages),
-                                "turns": session.meta.turns,
-                                "usage": data.usage_dict(),
-                                "session_usage": stats["usage"],
-                            },
-                        )
-                    elif kind == "compacted":
-                        yield _sse("compacted", {})
-                    elif kind in {"tool", "tool_result"}:
-                        yield _sse(kind, dict(data or {}))
-                    elif kind == "thought":
-                        yield _sse(
-                            "thought",
-                            data if isinstance(data, dict) else {"text": str(data)},
-                        )
-                    else:
-                        yield _sse(kind, {"text": str(data)})
+                with app.state.locks[session_id]:
+                    for kind, data in session.ask_stream(message):
+                        if kind == "done":
+                            stats = session.stats()
+                            yield _sse(
+                                "done",
+                                {
+                                    "session_id": session_id,
+                                    "role_id": role_id,
+                                    "text": data.text,
+                                    "tokens": data.context_tokens,
+                                    "token_source": data.token_source,
+                                    "max_tokens": stats["max_tokens"],
+                                    "context_window": stats["context_window"],
+                                    "messages": len(session.messages),
+                                    "turns": session.meta.turns,
+                                    "usage": data.usage_dict(),
+                                    "session_usage": stats["usage"],
+                                },
+                            )
+                        elif kind == "compacted":
+                            yield _sse("compacted", {})
+                        elif kind in {"tool", "tool_result"}:
+                            yield _sse(kind, dict(data or {}))
+                        elif kind == "thought":
+                            yield _sse(
+                                "thought",
+                                data if isinstance(data, dict) else {"text": str(data)},
+                            )
+                        else:
+                            yield _sse(kind, {"text": str(data)})
             except Exception as exc:  # the frontend shows this as the turn error
                 yield _sse("error", {"message": str(exc)})
 
@@ -1449,7 +1463,7 @@ def create_app(
     def session_messages(session_id: str):
         model_messages, meta = sessions.load(session_id)
         display_messages = sessions.load_display(session_id) or model_messages
-        tokens, token_source = context_tokens(model_messages)
+        tokens, token_source = context_tokens(model_messages, meta.context_anchor)
         return {
             "session_id": session_id,
             "messages": _serialize_messages(display_messages),
@@ -1459,6 +1473,7 @@ def create_app(
             "tokens": tokens,
             "token_source": token_source,
             "max_tokens": _context_limit(models.active()),
+            "context_window": _context_window(models.active()),
             "usage": SessionUsage.from_dict(meta.usage).to_dict(),
         }
 
@@ -1516,6 +1531,7 @@ def create_app(
                 "tokens": stats["tokens"],
                 "token_source": stats["token_source"],
                 "max_tokens": stats["max_tokens"],
+                "context_window": stats["context_window"],
                 "messages": len(session.messages),
                 "turns": stats["turns"],
                 "usage": stats["usage"],
@@ -1735,6 +1751,8 @@ def create_app(
             keep_first_turn=bool(prefs.get("compact_keep_first_turn")),
             cancel_event=cancel_event,
             on_compaction=emit,
+            defer_title=True,
+            title_lock=app.state.locks[session_id],
         )
 
         def run_turn() -> None:
@@ -1772,6 +1790,7 @@ def create_app(
                                         "tokens": data.context_tokens,
                                         "token_source": data.token_source,
                                         "max_tokens": stats["max_tokens"],
+                                        "context_window": stats["context_window"],
                                         "messages": len(session.messages),
                                         "turns": session.meta.turns,
                                         # 本轮 + 会话累计用量，含提供方的缓存读/写桶

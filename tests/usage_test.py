@@ -10,6 +10,7 @@ from agents.usage import (
     TokenUsage,
     TurnUsage,
     fold_turn_usage,
+    format_hit_percent,
     format_hit_rate,
     usage_from_message,
 )
@@ -94,6 +95,40 @@ class UsageFromMessageTest(unittest.TestCase):
         self.assertIsNone(usage.cache_read_tokens)
         self.assertIsNone(usage.hit_rate)
 
+    def test_total_only_subtracts_output_and_cache(self):
+        message = ai({
+            "input_tokens": 0,
+            "output_tokens": 20,
+            "total_tokens": 100,
+            "input_token_details": {"cache_read": 30},
+        })
+        message.usage_metadata.pop("input_tokens")
+        usage = usage_from_message(message)
+        assert usage is not None
+        self.assertEqual(usage.input_tokens, 50)
+        self.assertEqual(usage.prompt_tokens, 80)
+        self.assertEqual(usage.total_tokens, 100)
+
+    def test_contradictory_total_is_dropped(self):
+        usage = usage_from_message(ai({
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "total_tokens": 999,
+        }))
+        assert usage is not None
+        self.assertEqual(usage.prompt_tokens, 10)
+        self.assertIsNone(usage.total_tokens)
+
+    def test_reasoning_above_output_is_ignored(self):
+        usage = usage_from_message(ai({
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "total_tokens": 15,
+            "output_token_details": {"reasoning": 6},
+        }))
+        assert usage is not None
+        self.assertIsNone(usage.reasoning_tokens)
+
 
 class FoldTurnUsageTest(unittest.TestCase):
     def test_sums_every_attempt(self):
@@ -169,6 +204,15 @@ class FormatHitRateTest(unittest.TestCase):
         self.assertEqual(format_hit_rate(0.9234), "92.3%")
         self.assertEqual(format_hit_rate(0.9234, 0), "92%")
         self.assertEqual(format_hit_rate(None), "")
+        self.assertEqual(format_hit_rate(1.0), "100%")
+
+    def test_partial_hit_never_rounds_to_100(self):
+        self.assertEqual(format_hit_percent(9996, 10_000, 0), "99.96%")
+        self.assertEqual(format_hit_percent(9996, 10_000), "99.96%")
+        self.assertEqual(format_hit_percent(10_000, 10_000), "100%")
+        self.assertEqual(format_hit_percent(0, 0), "")
+        self.assertEqual(format_hit_percent(1, 3, 0), "33%")
+        self.assertEqual(format_hit_rate(0.9996, 1), "99.96%")
 
 
 class TokenUsageAddTest(unittest.TestCase):

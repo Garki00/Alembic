@@ -167,6 +167,13 @@ class PruneToolMessagesTest(unittest.TestCase):
         self.assertIn("tool output truncated", pruned[0].content)
         self.assertLess(len(pruned[0].content), 40_000)
 
+    def test_keeps_the_head_and_tail_of_an_oversized_body(self):
+        message = ToolMessage(content="HEAD" * 1000 + "TAIL" * 1000, tool_call_id="c1", name="run")
+        pruned, count = prune_tool_messages([message], max_tokens=100)
+        self.assertEqual(count, 1)
+        self.assertTrue(pruned[0].content.startswith("HEAD"))
+        self.assertTrue(pruned[0].content.endswith("TAIL"))
+
     def test_is_idempotent(self):
         message = ToolMessage(content="x" * 40_000, tool_call_id="c1", name="run")
         once, _ = prune_tool_messages([message], max_tokens=100)

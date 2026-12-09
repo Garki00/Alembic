@@ -5,15 +5,18 @@
   to the agent each turn, so a multi-turn conversation carries context naturally;
 - history is saved per session ID as ``memory/<session>.json``, so a restarted process
   can continue the conversation;
-- the context token count prefers the ``usage`` reported by the model API (the same
-  basis as billing, including the system prompt and tool schemas) and falls back to a
-  local character estimate only when it is unavailable;
+- the context token count combines the provider's exact prompt size with the
+  locally estimated surface movement since that sample, so the reading follows
+  compaction and newly appended messages; it falls back to a local character
+  estimate only when no provider usage exists;
 - every turn also folds the provider's cache buckets into a per-turn and a per-session
   total (:mod:`agents.usage`), so the cache hit rate is measurable instead of guessed;
-- above the threshold (window × ratio − reserve, or a message count) earlier turns are
-  replaced by one checkpoint message. The summary request replays the conversation's
-  own prefix (system prompt, tool declarations, the exact shadowed messages) so it is
-  served from the provider's warm cache, and the retained tail is never rewritten;
+- above the threshold (the smaller of the window share and the message budget
+  left after the reply reserve and the headroom) earlier turns are replaced by
+  one checkpoint message. The summary request replays the conversation's own
+  prefix (system prompt, tool declarations, the exact shadowed messages) so it
+  is served from the provider's warm cache, and the retained tail is never
+  rewritten;
 - oversized tool results are pruned locally before a summary is requested, and only
   newly produced messages are truncated, so a stable prefix stays byte-identical;
 - a provider-confirmed context overflow compacts the head and retries the request once;
@@ -27,10 +30,11 @@ import json
 import logging
 import os
 import re
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 from uuid import uuid4
 
 from langchain_core.messages import (
@@ -58,7 +62,7 @@ from agents.compaction import (
     select_shadow_start_by_budget,
 )
 from agents.model_cancel import ModelStreamCancelled
-from agents.usage import SessionUsage, TurnUsage, fold_turn_usage
+from agents.usage import SessionUsage, TurnUsage, fold_turn_usage, usage_from_message
 from config.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -119,6 +123,10 @@ no trailing punctuation, no explanations. Output the title only.
 User: {user}
 Assistant: {assistant}
 Title:"""
+
+#: Output budget for the best-effort title request. Titles are one line; a
+#: provider that cannot stop early must not turn this into a long generation.
+TITLE_MAX_TOKENS = 64
 
 
 # ---------------------------------------------------------------------------
@@ -239,39 +247,70 @@ def estimate_tokens(messages: Sequence[BaseMessage]) -> int:
     return total
 
 
-def _usage_tokens(message: AIMessage) -> int | None:
-    """Return the provider-reported usage from an AI message (system prompt, tool schemas, and reply)."""
-    usage = getattr(message, "usage_metadata", None)
-    if not usage:
-        return None
-    total = usage.get("total_tokens")
-    if isinstance(total, int) and total > 0:
-        return total
-    input_tokens = usage.get("input_tokens") or 0
-    output_tokens = usage.get("output_tokens") or 0
-    if input_tokens or output_tokens:
-        return int(input_tokens) + int(output_tokens)
-    return None
-
-
-def context_tokens(messages: Sequence[BaseMessage]) -> tuple[int, str]:
-    """Estimate the current context tokens and return ``(tokens, source)``.
-
-    Prefers the usage reported by the provider (``usage_metadata.total_tokens``): it is
-    computed server-side with the real tokenizer and covers the system prompt, tool
-    schemas, and the current reply; messages after it (tool results, new questions) are
-    added from the local estimate. Falls back to :func:`estimate_tokens` when no usage
-    information is available.
-    """
+def _latest_usage(messages: Sequence[BaseMessage]) -> tuple[int, Any] | None:
+    """Index and provider usage of the newest provider-backed assistant message."""
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
         if not isinstance(message, AIMessage):
             continue
-        reported = _usage_tokens(message)
-        if reported is None:
+        usage = usage_from_message(message)
+        if usage is None or usage.prompt_tokens <= 0:
             continue
-        tail = messages[index + 1 :]
-        return reported + estimate_tokens(tail), "provider"
+        return index, usage
+    return None
+
+
+def _anchor_value(anchor: Mapping[str, Any] | None) -> tuple[int, int] | None:
+    """Validate a stored anchor as ``(prompt_tokens, surface_tokens)``."""
+    if not isinstance(anchor, Mapping):
+        return None
+    prompt = anchor.get("prompt_tokens")
+    surface = anchor.get("surface_tokens")
+    if not isinstance(prompt, int) or isinstance(prompt, bool) or prompt <= 0:
+        return None
+    if not isinstance(surface, int) or isinstance(surface, bool) or surface < 0:
+        return None
+    return prompt, surface
+
+
+def context_anchor(messages: Sequence[BaseMessage]) -> dict[str, int] | None:
+    """Price the surface behind the newest provider prompt sample.
+
+    The provider reports one prompt size per request. Recording the locally
+    estimated size of the messages that request already contained lets a later
+    read apply only the surface movement since the sample, so compaction and
+    newly appended messages are reflected before the next request reports usage.
+    """
+    latest = _latest_usage(messages)
+    if latest is None:
+        return None
+    index, usage = latest
+    return {
+        "prompt_tokens": usage.prompt_tokens,
+        "surface_tokens": estimate_tokens(messages[:index]),
+        "at": _now_ms(),
+    }
+
+
+def context_tokens(
+    messages: Sequence[BaseMessage],
+    anchor: Mapping[str, Any] | None = None,
+) -> tuple[int, str]:
+    """Estimate the next request's prompt size and where the number came from.
+
+    A stored anchor combines the provider's exact prompt size with the local
+    surface delta since that sample. Without one (older sessions) the newest
+    usage-bearing message is priced the same way, and without any provider
+    usage the whole history is estimated locally.
+    """
+    stored = _anchor_value(anchor)
+    if stored is not None:
+        prompt, sampled_surface = stored
+        return max(0, prompt + estimate_tokens(messages) - sampled_surface), "provider"
+    latest = _latest_usage(messages)
+    if latest is not None:
+        index, usage = latest
+        return usage.prompt_tokens + estimate_tokens(messages[index:]), "provider"
     return estimate_tokens(messages), "estimate"
 
 
@@ -360,6 +399,8 @@ class SessionMeta:
     archived: bool = False
     #: 累计用量（含缓存读/写桶），持久化以便刷新页面后仍能看到命中率
     usage: dict[str, Any] = field(default_factory=dict)
+    #: Provider prompt sample plus the surface it priced; see :func:`context_anchor`
+    context_anchor: dict[str, Any] = field(default_factory=dict)
     #: 压缩记录（条数、摘要、位置），用于刷新后仍在对话流里展示压缩提示
     compaction_log: list[dict[str, Any]] = field(default_factory=list)
 
@@ -397,6 +438,11 @@ class SessionStore:
                 pinned=bool(payload.get("pinned", False)),
                 archived=bool(payload.get("archived", False)),
                 usage=payload.get("usage") if isinstance(payload.get("usage"), dict) else {},
+                context_anchor=(
+                    payload.get("context_anchor")
+                    if isinstance(payload.get("context_anchor"), dict)
+                    else {}
+                ),
                 compaction_log=(
                     [
                         item
@@ -411,6 +457,17 @@ class SessionStore:
         except (OSError, ValueError, TypeError) as exc:
             logger.warning("读取会话 %s 失败，按新会话处理：%s", session_id, exc)
             return [], SessionMeta(session_id=session_id)
+
+    def load_title(self, session_id: str) -> str:
+        """Read the stored title without deserializing the message history."""
+        path = self.path(session_id)
+        if not path.exists():
+            return ""
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            return ""
+        return str(payload.get("title") or "")
 
     def load_display(self, session_id: str) -> list[BaseMessage]:
         """Full user-visible text; falls back to the model messages for older sessions."""
@@ -453,6 +510,7 @@ class SessionStore:
             "pinned": meta.pinned,
             "archived": meta.archived,
             "usage": meta.usage or {},
+            "context_anchor": meta.context_anchor or {},
             "compaction_log": meta.compaction_log,
             "messages": messages_to_dict(list(messages)),
             # 用户可见的完整原文；模型上下文可以独立压缩，不能覆盖这一份。
@@ -599,6 +657,33 @@ def _summarize(summarizer, messages: Sequence[BaseMessage], prefix: Sequence[Bas
     return text
 
 
+def _title_request_model(model):
+    """Bind the short, non-thinking request used for a title when supported.
+
+    Qwen-style deployments think by default, and their thinking can consume the
+    whole output budget before the title starts. Asking those routes for a
+    non-thinking answer keeps this auxiliary call short; other models keep
+    their own request defaults.
+    """
+    if not hasattr(model, "openai_api_base"):
+        return model
+    name = str(
+        getattr(model, "model_name", "") or getattr(model, "model", "") or ""
+    ).lower()
+    base = str(getattr(model, "openai_api_base", "") or "").lower()
+    markers = ("qwen", "siliconflow", "dashscope", "aliyuncs")
+    if not any(marker in name or marker in base for marker in markers):
+        return model
+    try:
+        return model.bind(
+            max_tokens=TITLE_MAX_TOKENS,
+            extra_body={"enable_thinking": False},
+        )
+    except Exception as exc:  # 绑定失败时保留模型默认请求
+        logger.debug("标题模型无法绑定非思考参数：%s", exc)
+        return model
+
+
 def _generate_title(model, messages: Sequence[BaseMessage]) -> str:
     """Ask the model for a short title from the first user/assistant exchange."""
     user = ""
@@ -616,7 +701,7 @@ def _generate_title(model, messages: Sequence[BaseMessage]) -> str:
     if not user:
         return ""
     prompt = _TITLE_PROMPT.format(user=user[:600], assistant=assistant[:600])
-    response = model.invoke(prompt)
+    response = _title_request_model(model).invoke(prompt)
     text = message_text(response).strip()
     if not text:
         return ""
@@ -695,12 +780,12 @@ def context_budget(
 ) -> tuple[int, int]:
     """Return ``(trigger_tokens, retain_tokens)`` for a context window.
 
-    The trigger is the smaller of a window share and what remains after the
-    reply reserve and a headroom that scales with the window. Raising the floor
-    to a share of the usable window keeps the trigger away from zero and away
-    from negative values on small windows, while the window share keeps large
-    windows from compacting early. The retain budget is a share of the usable
-    window, bounded by half the trigger so a compaction can still shrink.
+    The trigger is the smaller of the window share and what remains after the
+    reply reserve and the headroom, so a large window keeps room for one more
+    reply and one summary request. When the headroom exceeds the message budget
+    (small windows) the window share is used instead of a zero trigger. The
+    retained tail is a share of the message budget and stays below the trigger,
+    so a compaction can always shrink the history.
     """
     total = max(256, int(window or settings.model_context_window))
     reserve = int(
@@ -711,22 +796,19 @@ def context_budget(
     # A reply cannot reserve more than half the window; without this clamp a
     # large default reserve would erase a small window's budget entirely.
     reserve = min(max(0, reserve), total // 2)
-    usable = max(128, total - reserve)
-    if headroom is not None:
-        room = max(64, int(headroom))
-    else:
-        room = max(
-            64,
-            min(settings.compact_headroom_tokens, int(usable * settings.compact_headroom_ratio)),
-        )
+    usable = max(1, total - reserve)
+    room = int(headroom if headroom is not None else settings.compact_headroom_tokens)
+    room = min(max(0, room), usable)
     ratio = trigger_ratio or settings.compact_trigger_ratio
-    candidate = min(int(total * ratio), usable - room)
-    floor = max(64, int(usable * settings.compact_min_trigger_ratio))
-    threshold = min(candidate if candidate > floor else floor, usable)
+    budget = usable - room
+    if budget <= 0:
+        # Headroom larger than the window: the window share is the only
+        # meaningful ceiling, not an empty budget.
+        budget = usable
+    threshold = max(1, min(int(total * ratio), budget, usable))
     keep = int(retain if retain is not None else usable * settings.compact_retain_ratio)
-    keep = max(settings.compact_min_retain_tokens, keep)
-    keep = min(keep, max(1, threshold // 2))
-    return max(64, threshold), max(1, keep)
+    keep = max(1, min(keep, max(1, threshold - 1)))
+    return threshold, keep
 
 
 # ---------------------------------------------------------------------------
@@ -838,6 +920,8 @@ class ChatSession:
         workspace_path: str = "",
         hydrate: bool = True,
         generate_title: bool = True,
+        defer_title: bool = False,
+        title_lock: threading.Lock | None = None,
         cancel_event: Any = None,
         on_compaction: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> None:
@@ -854,6 +938,12 @@ class ChatSession:
         # Subagent sessions are internal: their titles are never shown, so the
         # extra title request is skipped instead of spending a model call.
         self.generate_title = bool(generate_title)
+        # Web turns finish their stream first and generate the title afterwards;
+        # CLI callers keep the synchronous path. The lock serializes the title
+        # write with turn persistence when the caller owns a session lock.
+        self.defer_title = bool(defer_title)
+        self.title_lock = title_lock
+        self._title_thread: threading.Thread | None = None
 
         self.model_context_window = model_context_window or settings.model_context_window
         self.max_output_tokens = int(
@@ -864,7 +954,9 @@ class ChatSession:
         threshold, retain = self._context_budget(
             trigger_ratio=trigger_ratio, headroom=headroom, retain=compact_retain_tokens
         )
-        self.compact_headroom_tokens = headroom or self._headroom_tokens()
+        self.compact_headroom_tokens = int(
+            headroom if headroom is not None else settings.compact_headroom_tokens
+        )
         self.max_context_tokens = (
             max_context_tokens or settings.max_context_tokens or threshold
         )
@@ -901,16 +993,6 @@ class ChatSession:
             self.meta.workspace_path = workspace_path
 
     # ---- 查询 ----
-    def _headroom_tokens(self) -> int:
-        """Spare room below the trigger: one reply plus one summary request.
-
-        Scales with the usable window and is capped, so a small window keeps a
-        usable threshold instead of subtracting a fixed large reserve.
-        """
-        usable = max(1024, int(self.model_context_window) - int(self.max_output_tokens))
-        scaled = int(usable * settings.compact_headroom_ratio)
-        return max(64, min(settings.compact_headroom_tokens, scaled))
-
     def _context_budget(
         self,
         *,
@@ -931,8 +1013,8 @@ class ChatSession:
         return len(self.messages)
 
     def usage(self) -> tuple[int, str]:
-        """Current context ``(tokens, source)``."""
-        return context_tokens(self.messages)
+        """Current context ``(tokens, source)``: the next request's prompt estimate."""
+        return context_tokens(self.messages, self.meta.context_anchor)
 
     def needs_compaction(self) -> bool:
         tokens, _source = self.usage()
@@ -956,6 +1038,7 @@ class ChatSession:
             "compactions": self.meta.compactions,
             "max_tokens": self.max_context_tokens,
             "max_messages": self.max_context_messages or 0,
+            "context_window": int(self.model_context_window),
             "model_context_window": self.model_context_window,
             "output_reserve_tokens": self.max_output_tokens,
             "headroom_tokens": self.compact_headroom_tokens,
@@ -1510,8 +1593,8 @@ class ChatSession:
     ) -> TurnResult:
         # 只截断本轮新增的工具输出：改写已经发出去的历史消息，会让提供方的
         # 前缀缓存从被改写的位置起全部失效，还会在每轮重复截断同一条消息。
-        new_messages = messages[len(history):] if len(messages) >= len(history) else []
-        new_messages = cap_tool_outputs(new_messages, self.max_tool_output_tokens)
+        raw_new = messages[len(history):] if len(messages) >= len(history) else []
+        new_messages = cap_tool_outputs(raw_new, self.max_tool_output_tokens)
         # 本轮产生的消息补一个完成时间，前端据此显示「已完成，用时…」和结束时间。
         finish_ms = _now_ms()
         for message in new_messages:
@@ -1522,6 +1605,17 @@ class ChatSession:
         if new_messages:
             # 模型上下文可能刚被压缩，但用户可见的原文始终按增量追加。
             self.display_messages.extend(new_messages)
+        # Price the prompt sample against the surface the provider actually saw:
+        # new tool output is truncated only after the request, so the untruncated
+        # span is the right baseline and the next read counts the reduction.
+        # Only a sample produced by this turn replaces the stored anchor; a turn
+        # without a billed request keeps the previous coordinate space.
+        combined = [*history, *raw_new]
+        latest = _latest_usage(combined)
+        if latest is not None and latest[0] >= len(history):
+            anchor = context_anchor(combined)
+            if anchor is not None:
+                self.meta.context_anchor = anchor
 
         turn_usage = fold_turn_usage(new_messages)
         if turn_usage.known:
@@ -1530,14 +1624,27 @@ class ChatSession:
 
         self.meta.turns += 1
         self.meta.updated_at = _now()
-        if (
-            self.generate_title
-            and not stopped
-            and self.meta.turns == 1
-            and not self.meta.title
-        ):
-            self.meta.title = self._first_turn_title()
+        first_turn = self.meta.turns == 1
+        if first_turn and not self.meta.title:
+            if stopped:
+                # A stopped first turn keeps a displayable fallback title
+                # instead of spending another model call on a turn the user
+                # already ended.
+                self.meta.title = self._fallback_title()
+            elif not self.generate_title:
+                pass
+            elif self.summarizer is None or not self.defer_title:
+                # No model is available, or the caller wants the title now.
+                self.meta.title = self._first_turn_title()
         self._persist()
+        if (
+            self.defer_title
+            and first_turn
+            and not self.meta.title
+            and self.generate_title
+            and self.summarizer is not None
+        ):
+            self.schedule_title()
         tokens, source = self.usage()
         return TurnResult(
             text=_final_text(messages) or "（模型没有返回内容）",
@@ -1548,7 +1655,8 @@ class ChatSession:
             usage=turn_usage,
         )
 
-    def _first_turn_title(self) -> str:
+    def _fallback_title(self) -> str:
+        """Title shown when the model title is not available (or was skipped)."""
         source = self.display_messages or self.messages
         question = next(
             (
@@ -1558,7 +1666,10 @@ class ChatSession:
             ),
             "",
         )
-        fallback = title_from_text(question)
+        return title_from_text(question)
+
+    def _first_turn_title(self) -> str:
+        fallback = self._fallback_title()
         if self.summarizer is None:
             return fallback
         # 标题是一次冷启动的小请求，用摘要器背后的原始模型；前缀回放摘要器
@@ -1571,6 +1682,59 @@ class ChatSession:
         except Exception as exc:  # 标题失败不影响本轮对话
             logger.warning("生成对话标题失败，回退首条内容：%s", exc)
             return fallback
+
+    def schedule_title(self) -> None:
+        """Generate the first-turn title off the completed turn's critical path."""
+        if (
+            not self.generate_title
+            or self.meta.title
+            or self.meta.turns != 1
+            or self._title_thread is not None
+        ):
+            return
+        thread = threading.Thread(
+            target=self._generate_title_task,
+            name=f"alembic-title-{self.session_id}",
+            daemon=True,
+        )
+        self._title_thread = thread
+        try:
+            thread.start()
+        except Exception as exc:  # 标题线程启动失败不影响已落盘的本轮
+            self._title_thread = None
+            logger.warning("无法启动标题生成线程：%s", exc)
+
+    def _generate_title_task(self) -> None:
+        try:
+            title = self._first_turn_title()
+            if title:
+                self.save_title(title)
+        except Exception as exc:  # 标题是尽力而为，失败保留退级标题
+            logger.warning("生成对话标题失败：%s", exc)
+        finally:
+            self._title_thread = None
+
+    def save_title(self, title: str) -> None:
+        """Persist a generated title without rewriting newer turn data."""
+        clean = str(title or "").strip()
+        if not clean:
+            return
+        lock = self.title_lock
+        if lock is None:
+            self._save_title(clean)
+            return
+        with lock:
+            self._save_title(clean)
+
+    def _save_title(self, title: str) -> None:
+        messages, meta = self.store.load(self.session_id)
+        if not messages or meta.title:
+            return
+        meta.title = title[:80]
+        meta.updated_at = _now()
+        display = self.store.load_display(self.session_id) or messages
+        self.store.save(self.session_id, messages, meta, display_messages=display)
+        self.meta.title = meta.title
 
     def _maybe_compact(self) -> bool:
         if self._cancelled():
@@ -1621,7 +1785,7 @@ class ChatSession:
         return changed
 
     def _over_threshold(self, messages: Sequence[BaseMessage]) -> bool:
-        tokens, _source = context_tokens(messages)
+        tokens, _source = context_tokens(messages, self.meta.context_anchor)
         if tokens > self.max_context_tokens:
             return True
         return bool(
@@ -1643,6 +1807,12 @@ class ChatSession:
         self._persist()
 
     def _persist(self) -> None:
+        # A deferred title may be written between this session's construction and
+        # this write; keep the stored title instead of restoring an empty one.
+        if not self.meta.title:
+            stored_title = self.store.load_title(self.session_id)
+            if stored_title:
+                self.meta.title = stored_title
         self.store.save(
             self.session_id,
             self.messages,

@@ -54,12 +54,24 @@ class ContextBudgetTest(unittest.TestCase):
         self.assertGreater(retain, 0)
         self.assertLess(retain, trigger)
 
-    def test_large_window_does_not_compact_early(self):
+    def test_large_window_keeps_reply_and_headroom(self):
         trigger_200k, _ = context_budget(200_000, 8192)
         trigger_32k, _ = context_budget(32_768, 8192)
-        self.assertGreater(trigger_200k / 200_000, 0.70)
-        self.assertGreater(trigger_32k / 32_768, 0.55)
+        expected_large = min(int(200_000 * 0.8), 200_000 - 8192 - 65536)
+        self.assertEqual(trigger_200k, expected_large)
+        self.assertGreater(trigger_200k / 200_000, 0.60)
         self.assertLess(trigger_200k, 200_000)
+        # A headroom larger than the message budget falls back to the window share.
+        self.assertEqual(trigger_32k, min(int(32_768 * 0.8), 32_768 - 8192))
+
+    def test_explicit_headroom_overrides_the_default(self):
+        trigger, _ = context_budget(200_000, 8192, headroom=4096)
+        self.assertEqual(trigger, min(int(200_000 * 0.8), 200_000 - 8192 - 4096))
+
+    def test_retain_stays_below_the_trigger(self):
+        trigger, retain = context_budget(200_000, 8192)
+        self.assertLess(retain, trigger)
+        self.assertGreaterEqual(retain, 1)
 
     def test_retain_is_share_of_usable_window(self):
         _trigger, retain = context_budget(200_000, 8192)

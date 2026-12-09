@@ -30,6 +30,7 @@ export interface RoleMessages {
   tokens: number
   token_source: string
   max_tokens: number
+  context_window?: number
   usage: UsageInfo
 }
 

@@ -311,6 +311,8 @@ export interface HistoryData {
   tokens?: number
   token_source?: 'provider' | 'local' | string
   max_tokens?: number
+  /** Model context capacity used as the occupancy denominator. */
+  context_window?: number
   usage?: UsageInfo
 }
 
@@ -392,6 +394,7 @@ export interface CompactData {
   tokens: number
   token_source: 'provider' | 'local' | string
   max_tokens: number
+  context_window?: number
   messages: number
   turns: number
   usage?: UsageInfo
@@ -466,6 +469,8 @@ export interface ChatDoneEvent {
   tokens?: number
   token_source?: 'provider' | 'local' | string
   max_tokens?: number
+  /** Model context capacity used as the occupancy denominator. */
+  context_window?: number
   messages?: number
   turns?: number
   /** 本轮的用量（含缓存桶） */

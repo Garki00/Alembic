@@ -433,11 +433,13 @@ def prune_tool_messages(
     messages: Sequence[BaseMessage],
     max_tokens: int,
 ) -> tuple[list[BaseMessage], int]:
-    """Truncate oversized tool bodies before they are either sent or summarized.
+    """Trim oversized tool bodies to a bounded head and tail before compaction.
 
-    Returns ``(messages, pruned_count)``. Already-short bodies are untouched, so
-    calling this repeatedly is a no-op instead of shaving more bytes each time
-    (repeated truncation would invalidate the cache again on every turn).
+    Returns ``(messages, pruned_count)``. Keeping the tail matters for command
+    output where the conclusion is last. Already-short or already-pruned bodies
+    are untouched, so calling this repeatedly is a no-op instead of shaving
+    more bytes each time (repeated truncation would invalidate the cache again
+    on every turn).
     """
     if max_tokens <= 0:
         return list(messages), 0
@@ -455,12 +457,15 @@ def prune_tool_messages(
                 result.append(message)
                 continue
             tokens = estimate_messages_tokens([message])
-            if tokens > max_tokens:
-                keep = max_tokens * 4
+            keep_chars = max_tokens * 4
+            if tokens > max_tokens and len(text) > keep_chars:
+                head_chars = keep_chars * 2 // 3
+                tail_chars = keep_chars - head_chars
                 marker = TOOL_OUTPUT_TRUNCATED.format(tokens=tokens)
-                message = message.model_copy(
-                    update={"content": f"{text[:keep]}\n{marker}"}
-                )
+                body = text[:head_chars] + marker
+                if tail_chars > 0:
+                    body += "\n" + text[-tail_chars:]
+                message = message.model_copy(update={"content": body})
                 pruned += 1
         result.append(message)
     return result, pruned

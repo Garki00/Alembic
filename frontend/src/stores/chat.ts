@@ -17,6 +17,7 @@ import type {
   TodosData,
   UsageInfo,
 } from '../api/types'
+import { formatPercent } from '../lib/percent'
 import {
   createAssistantTurn,
   newId,
@@ -65,15 +66,18 @@ export interface LiveSession {
   steps: number
   contextTokens: number
   contextMax: number
+  contextWindow: number
   todos: TodoItem[]
   pendingContinuations: ProcessInfo[]
   streaming: boolean
   cacheReadTokens: number
   cachePromptTokens: number
+  cacheOutputTokens: number
   cacheHitRate: number | null
   cacheRequests: number
   turnCacheReadTokens: number
   turnPromptTokens: number
+  turnOutputTokens: number
   turnHitRate: number | null
   turnAttempts: number
 }
@@ -434,16 +438,19 @@ export const useChatStore = defineStore('chat', {
     streaming: false,
     contextTokens: 0,
     contextMax: 0,
+    contextWindow: 0,
     // 会话累计轮次与步数（步 = 模型请求次数，含工具循环的每一步）
     turns: 0,
     steps: 0,
     // 缓存读取命中：会话累计 + 本轮（提供方上报，未上报时为 null）
     cacheReadTokens: 0,
     cachePromptTokens: 0,
+    cacheOutputTokens: 0,
     cacheHitRate: null as number | null,
     cacheRequests: 0,
     turnCacheReadTokens: 0,
     turnPromptTokens: 0,
+    turnOutputTokens: 0,
     turnHitRate: null as number | null,
     turnAttempts: 0,
     streamTick: 0,
@@ -468,11 +475,18 @@ export const useChatStore = defineStore('chat', {
     cacheKnown(state): boolean {
       return state.cacheHitRate !== null && state.cachePromptTokens > 0
     },
-    cachePercent(state): number {
-      return state.cacheHitRate === null ? 0 : Math.round(state.cacheHitRate * 1000) / 10
+    cachePercent(state): string | null {
+      return state.cacheHitRate === null
+        ? null
+        : formatPercent(state.cacheReadTokens, state.cachePromptTokens)
     },
-    turnCachePercent(state): number | null {
-      return state.turnHitRate === null ? null : Math.round(state.turnHitRate * 1000) / 10
+    cacheWarm(state): boolean {
+      return state.cacheHitRate !== null && state.cacheHitRate >= 0.5
+    },
+    turnCachePercent(state): string | null {
+      return state.turnHitRate === null
+        ? null
+        : formatPercent(state.turnCacheReadTokens, state.turnPromptTokens)
     },
     /** 全局是否还有一轮在跑（可能不在当前对话里） */
     busy(state): boolean {
@@ -482,9 +496,14 @@ export const useChatStore = defineStore('chat', {
     statusOf(state) {
       return (sessionId: string): SessionStatus | null => state.sessionStatus[sessionId] ?? null
     },
+    /** Occupancy denominator: the model window, falling back to the compaction trigger. */
+    contextCapacity(state): number {
+      return state.contextWindow > 0 ? state.contextWindow : state.contextMax
+    },
     contextPercent(state): number {
-      if (!state.contextMax || state.contextMax <= 0) return 0
-      return Math.max(0, Math.min(100, Math.round((state.contextTokens / state.contextMax) * 100)))
+      const capacity = state.contextWindow > 0 ? state.contextWindow : state.contextMax
+      if (!capacity || capacity <= 0) return 0
+      return Math.max(0, Math.min(100, Math.round((state.contextTokens / capacity) * 100)))
     },
     pendingApproval(state): ChatApproval | null {
       for (let index = state.messages.length - 1; index >= 0; index -= 1) {
@@ -518,6 +537,7 @@ export const useChatStore = defineStore('chat', {
       this.steps = 0
       this.contextTokens = 0
       this.contextMax = 0
+      this.contextWindow = 0
       this.resetUsage()
       this.todos = []
       this.pendingContinuations = []
@@ -527,9 +547,10 @@ export const useChatStore = defineStore('chat', {
       this.bump()
     },
 
-    setContext(tokens?: number, maxTokens?: number): void {
+    setContext(tokens?: number, maxTokens?: number, windowTokens?: number): void {
       if (typeof tokens === 'number' && Number.isFinite(tokens)) this.contextTokens = tokens
       if (typeof maxTokens === 'number' && Number.isFinite(maxTokens)) this.contextMax = maxTokens
+      this.contextWindow = typeof windowTokens === 'number' && windowTokens > 0 ? windowTokens : 0
     },
 
     /** 会话累计用量（含提供方上报的缓存读/写桶）。 */
@@ -537,6 +558,7 @@ export const useChatStore = defineStore('chat', {
       if (!usage) return
       this.cacheReadTokens = usage.cache_read_tokens ?? 0
       this.cachePromptTokens = usage.prompt_tokens ?? 0
+      this.cacheOutputTokens = usage.output_tokens ?? 0
       this.cacheHitRate = usage.hit_rate ?? null
       this.cacheRequests = usage.requests ?? usage.attempts ?? 0
       // 一次模型请求就是一步；没有步数数据时保留旧值，避免显示成 0 步
@@ -548,6 +570,7 @@ export const useChatStore = defineStore('chat', {
       if (!usage) return
       this.turnCacheReadTokens = usage.cache_read_tokens ?? 0
       this.turnPromptTokens = usage.prompt_tokens ?? 0
+      this.turnOutputTokens = usage.output_tokens ?? 0
       this.turnHitRate = usage.hit_rate ?? null
       this.turnAttempts = usage.attempts ?? 0
     },
@@ -555,10 +578,12 @@ export const useChatStore = defineStore('chat', {
     resetUsage(): void {
       this.cacheReadTokens = 0
       this.cachePromptTokens = 0
+      this.cacheOutputTokens = 0
       this.cacheHitRate = null
       this.cacheRequests = 0
       this.turnCacheReadTokens = 0
       this.turnPromptTokens = 0
+      this.turnOutputTokens = 0
       this.turnHitRate = null
       this.turnAttempts = 0
     },
@@ -616,15 +641,18 @@ export const useChatStore = defineStore('chat', {
         steps: this.steps,
         contextTokens: this.contextTokens,
         contextMax: this.contextMax,
+        contextWindow: this.contextWindow,
         todos: this.todos,
         pendingContinuations: this.pendingContinuations,
         streaming: this.streaming,
         cacheReadTokens: this.cacheReadTokens,
         cachePromptTokens: this.cachePromptTokens,
+        cacheOutputTokens: this.cacheOutputTokens,
         cacheHitRate: this.cacheHitRate,
         cacheRequests: this.cacheRequests,
         turnCacheReadTokens: this.turnCacheReadTokens,
         turnPromptTokens: this.turnPromptTokens,
+        turnOutputTokens: this.turnOutputTokens,
         turnHitRate: this.turnHitRate,
         turnAttempts: this.turnAttempts,
       }
@@ -637,15 +665,18 @@ export const useChatStore = defineStore('chat', {
       this.steps = live.steps
       this.contextTokens = live.contextTokens
       this.contextMax = live.contextMax
+      this.contextWindow = live.contextWindow
       this.todos = live.todos
       this.pendingContinuations = live.pendingContinuations
       this.streaming = live.streaming
       this.cacheReadTokens = live.cacheReadTokens
       this.cachePromptTokens = live.cachePromptTokens
+      this.cacheOutputTokens = live.cacheOutputTokens
       this.cacheHitRate = live.cacheHitRate
       this.cacheRequests = live.cacheRequests
       this.turnCacheReadTokens = live.turnCacheReadTokens
       this.turnPromptTokens = live.turnPromptTokens
+      this.turnOutputTokens = live.turnOutputTokens
       this.turnHitRate = live.turnHitRate
       this.turnAttempts = live.turnAttempts
     },
@@ -696,7 +727,7 @@ export const useChatStore = defineStore('chat', {
         if (this.sessionId !== sessionId) return
         this.messages = mapHistory(data.messages || [], data.compaction_log || [])
         this.turns = data.turns || 0
-        this.setContext(data.tokens, data.max_tokens)
+        this.setContext(data.tokens, data.max_tokens, data.context_window)
         this.setUsage(data.usage)
         this.pendingContinuations = []
         this.pendingSubagentContinuations = []
@@ -717,6 +748,7 @@ export const useChatStore = defineStore('chat', {
         this.steps = 0
         this.contextTokens = 0
         this.contextMax = 0
+        this.contextWindow = 0
         this.resetUsage()
         this.todos = []
         this.bump()
@@ -753,6 +785,7 @@ export const useChatStore = defineStore('chat', {
       this.steps = 0
       this.contextTokens = 0
       this.contextMax = 0
+      this.contextWindow = 0
       this.resetUsage()
       this.todos = []
       this.pendingContinuations = []
@@ -806,7 +839,7 @@ export const useChatStore = defineStore('chat', {
         this.messages = mapHistory(data.messages || [])
         this.turns = data.turns || 0
         this.steps = 0
-        this.setContext(data.tokens, data.max_tokens)
+        this.setContext(data.tokens, data.max_tokens, data.context_window)
         this.setUsage(data.usage)
         this.todos = []
         this.bump()
@@ -1354,13 +1387,14 @@ export const useChatStore = defineStore('chat', {
                 const live = liveState()
                 if (isActive()) {
                   this.turns = done.turns ?? this.turns
-                  this.setContext(done.tokens, done.max_tokens)
+                  this.setContext(done.tokens, done.max_tokens, done.context_window)
                   this.setUsage(done.session_usage)
                   this.setTurnUsage(done.usage)
                 } else if (live) {
                   live.turns = done.turns ?? live.turns
                   if (typeof done.tokens === 'number') live.contextTokens = done.tokens
                   if (typeof done.max_tokens === 'number') live.contextMax = done.max_tokens
+                  if (typeof done.context_window === 'number') live.contextWindow = done.context_window
                 }
                 const livePrefs = workspace.preferences
                 if (
@@ -1592,7 +1626,7 @@ export const useChatStore = defineStore('chat', {
           `/api/sessions/${encodeURIComponent(this.sessionId)}/compact`,
           { method: 'POST', signal: controller.signal },
         )
-        this.setContext(data.tokens, data.max_tokens)
+        this.setContext(data.tokens, data.max_tokens, data.context_window)
         this.setUsage(data.usage)
         this.turns = data.turns ?? this.turns
         const record = data.compaction

@@ -3,6 +3,7 @@
 
 import shutil
 import threading
+import time
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
@@ -19,16 +20,20 @@ from langchain_core.messages import (
 from agents.context import (
     MIN_TURNS_BETWEEN_COMPACTIONS,
     SUMMARY_PREFIX,
+    TITLE_MAX_TOKENS,
     ChatSession,
     SessionMeta,
     SessionStore,
+    _generate_title,
     cap_tool_outputs,
     compact_messages,
+    context_anchor,
     context_tokens,
     estimate_tokens,
     message_text,
     reasoning_text,
     session_slug,
+    title_from_text,
 )
 from agents.model_cancel import ModelStreamCancelled
 
@@ -151,7 +156,8 @@ class ContextTokensTest(unittest.TestCase):
         )
         tokens, source = context_tokens([HumanMessage(content="问题"), ai])
         self.assertEqual(source, "provider")
-        self.assertEqual(tokens, 1050)
+        # Prompt-side provider count plus the local price of the reply it produced.
+        self.assertEqual(tokens, 1000 + estimate_tokens([ai]))
 
     def test_provider_usage_plus_newer_messages(self):
         ai = AIMessage(
@@ -180,7 +186,31 @@ class ContextTokensTest(unittest.TestCase):
         )
         tokens, source = context_tokens([HumanMessage(content="q"), older, HumanMessage(content="q2"), newer])
         self.assertEqual(source, "provider")
-        self.assertEqual(tokens, 220)
+        self.assertEqual(tokens, 200 + estimate_tokens([newer]))
+
+    def test_anchor_applies_surface_movement_since_the_sample(self):
+        ai = AIMessage(
+            content="答",
+            usage_metadata={"input_tokens": 1000, "output_tokens": 50, "total_tokens": 1050},
+        )
+        long_question = HumanMessage(content="问" * 4000)
+        anchor = context_anchor([long_question, ai])
+        self.assertIsNotNone(anchor)
+
+        same, source = context_tokens([long_question, ai], anchor)
+        self.assertEqual(source, "provider")
+        self.assertEqual(same, 1000 + estimate_tokens([ai]))
+
+        # A compaction replaces the long question with a short checkpoint; the
+        # provider sample is still the old prompt, but the surface delta lowers it.
+        compacted, source = context_tokens([HumanMessage(content="checkpoint"), ai], anchor)
+        self.assertEqual(source, "provider")
+        self.assertLess(compacted, same)
+        self.assertLess(compacted, 1000)
+
+    def test_anchor_is_ignored_when_malformed(self):
+        messages = [HumanMessage(content="q")]
+        self.assertEqual(context_tokens(messages, {"prompt_tokens": "x"})[1], "estimate")
 
 
 class CompressionBoundaryTest(unittest.TestCase):
@@ -210,6 +240,56 @@ class CompressionBoundaryTest(unittest.TestCase):
                 model_context_window=100_000,
             )
         self.assertEqual(session.max_context_tokens, 1234)
+        self.assertEqual(session.stats()["context_window"], 100_000)
+
+    def test_usage_anchor_survives_reload(self):
+        class UsageAgent:
+            def invoke(self, payload):
+                messages = list(payload["messages"])
+                ai = AIMessage(
+                    content="答",
+                    usage_metadata={"input_tokens": 800, "output_tokens": 20, "total_tokens": 820},
+                )
+                return {"messages": [*messages, ai]}
+
+        with workspace_tempdir() as tmp:
+            store = SessionStore(tmp)
+            session = ChatSession(UsageAgent(), "s1", store=store, hydrate=False)
+            session.ask("一")
+            anchor = dict(session.meta.context_anchor)
+            self.assertEqual(anchor.get("prompt_tokens"), 800)
+            tokens = session.stats()["tokens"]
+
+            reloaded = ChatSession(UsageAgent(), "s1", store=store)
+            self.assertEqual(reloaded.meta.context_anchor, anchor)
+            self.assertEqual(reloaded.stats()["tokens"], tokens)
+
+    def test_compaction_lowers_the_context_reading(self):
+        class UsageAgent:
+            def invoke(self, payload):
+                messages = list(payload["messages"])
+                ai = AIMessage(
+                    content="答",
+                    usage_metadata={"input_tokens": 5000, "output_tokens": 50, "total_tokens": 5050},
+                )
+                return {"messages": [*messages, ai]}
+
+        with workspace_tempdir() as tmp:
+            session = ChatSession(
+                UsageAgent(),
+                "s1",
+                store=SessionStore(tmp),
+                summarizer=StubSummarizer(),
+                hydrate=False,
+            )
+            for index in range(4):
+                session.ask(f"问题 {index} " + "说明文字" * 600)
+            before, source = session.usage()
+            self.assertEqual(source, "provider")
+            self.assertTrue(session.compact(force=True, reason="manual"))
+            after, source = session.usage()
+            self.assertEqual(source, "provider")
+            self.assertLess(after, before)
 
     def test_hysteresis_prevents_immediate_recompaction(self):
         with workspace_tempdir() as tmp:
@@ -249,7 +329,10 @@ class CompressionBoundaryTest(unittest.TestCase):
             session = ChatSession(UsageAgent(), "s2", store=SessionStore(tmp))
             result = session.ask("你好")
             self.assertEqual(result.token_source, "provider")
-            self.assertEqual(session.stats()["tokens"], 540)
+            self.assertEqual(
+                session.stats()["tokens"],
+                500 + estimate_tokens([AIMessage(content="答")]),
+            )
 
 
 class ToolOutputCapTest(unittest.TestCase):
@@ -984,6 +1067,154 @@ class CachePreservingCompactionTest(unittest.TestCase):
 
         self.assertEqual(summarizer.requests, [])  # 没有发起摘要请求
         self.assertIn("tool output truncated", session.messages[2].content)
+
+
+class TitleGenerationTest(unittest.TestCase):
+    """First-turn titles are auxiliary: never block the turn, keep a fallback."""
+
+    class UsageAgent:
+        def invoke(self, payload):
+            messages = list(payload["messages"])
+            ai = AIMessage(
+                content="答",
+                usage_metadata={"input_tokens": 100, "output_tokens": 10, "total_tokens": 110},
+            )
+            return {"messages": [*messages, ai]}
+
+    def test_deferred_title_does_not_block_the_turn_or_persistence(self):
+        entered = threading.Event()
+        release = threading.Event()
+
+        class TitleModel:
+            def invoke(self, prompt):
+                entered.set()
+                release.wait(5)
+                return AIMessage(content="延迟标题")
+
+        class Summarizer:
+            replays_prefix = True
+
+            def __init__(self) -> None:
+                self.model = TitleModel()
+
+        with workspace_tempdir() as tmp:
+            store = SessionStore(tmp)
+            session = ChatSession(
+                self.UsageAgent(),
+                "s1",
+                store=store,
+                summarizer=Summarizer(),
+                defer_title=True,
+                hydrate=False,
+            )
+            started = time.monotonic()
+            session.ask("你好")
+            elapsed = time.monotonic() - started
+            # The turn returns while the title request is still blocked.
+            self.assertLess(elapsed, 2)
+            self.assertTrue(entered.wait(2))
+            self.assertEqual(session.meta.title, "")
+            messages, meta = store.load("s1")
+            self.assertGreater(len(messages), 0)
+            self.assertEqual(meta.title, "")
+
+            release.set()
+            session._title_thread.join(5)
+            self.assertEqual(store.load("s1")[1].title, "延迟标题")
+
+    def test_stopped_first_turn_keeps_the_fallback_title(self):
+        gate = threading.Event()
+
+        class StoppingAgent:
+            emits_thought_events = False
+
+            def stream(self, payload, stream_mode=None):
+                messages = list(payload["messages"])
+                yield ("messages", (AIMessageChunk(content="前半"), {}))
+                gate.set()
+                yield ("values", {"messages": [*messages, AIMessage(content="前半")]})
+
+        with workspace_tempdir() as tmp:
+            store = SessionStore(tmp)
+            session = ChatSession(
+                StoppingAgent(),
+                "s1",
+                store=store,
+                hydrate=False,
+                cancel_event=gate,
+            )
+            events = list(session.ask_stream("写一段"))
+            self.assertEqual(events[-1][0], "done")
+            self.assertEqual(session.meta.title, title_from_text("写一段"))
+            self.assertEqual(store.load("s1")[1].title, session.meta.title)
+
+    def test_qwen_title_request_disables_thinking_and_caps_output(self):
+        class QwenModel:
+            openai_api_base = "https://api.siliconflow.cn/v1"
+            model_name = "Qwen/Qwen3.5-4B"
+
+            def __init__(self) -> None:
+                self.bound: dict | None = None
+
+            def bind(self, **kwargs):
+                self.bound = kwargs
+                return self
+
+            def invoke(self, prompt):
+                return AIMessage(content="标题")
+
+        model = QwenModel()
+        title = _generate_title(model, [HumanMessage(content="问题"), AIMessage(content="回答")])
+        self.assertEqual(title, "标题")
+        self.assertEqual(model.bound["max_tokens"], TITLE_MAX_TOKENS)
+        self.assertEqual(model.bound["extra_body"], {"enable_thinking": False})
+
+    def test_other_providers_keep_their_title_request_defaults(self):
+        class PlainModel:
+            openai_api_base = "https://api.openai.com/v1"
+            model_name = "gpt-test"
+
+            def __init__(self) -> None:
+                self.bound: dict | None = None
+
+            def bind(self, **kwargs):
+                self.bound = kwargs
+                return self
+
+            def invoke(self, prompt):
+                return AIMessage(content="标题")
+
+        model = PlainModel()
+        _generate_title(model, [HumanMessage(content="问题"), AIMessage(content="回答")])
+        self.assertIsNone(model.bound)
+
+    def test_saving_a_title_keeps_newer_messages_and_an_existing_title(self):
+        with workspace_tempdir() as tmp:
+            store = SessionStore(tmp)
+            store.save(
+                "s1",
+                [HumanMessage(content="后来的消息")],
+                SessionMeta(session_id="s1", title="已有标题"),
+            )
+            session = ChatSession(StubAgent(), "s1", store=store, hydrate=False)
+            session.save_title("新标题")
+            messages, meta = store.load("s1")
+            self.assertEqual(meta.title, "已有标题")
+            self.assertEqual([message_text(item) for item in messages], ["后来的消息"])
+
+    def test_stale_persist_keeps_a_stored_title(self):
+        with workspace_tempdir() as tmp:
+            store = SessionStore(tmp)
+            store.save(
+                "s1",
+                [HumanMessage(content="q")],
+                SessionMeta(session_id="s1", title="已保存标题"),
+            )
+            session = ChatSession(StubAgent(), "s1", store=store, hydrate=False)
+            session.messages = [HumanMessage(content="q")]
+            session.meta = SessionMeta(session_id="s1")
+            session._persist()
+            self.assertEqual(store.load("s1")[1].title, "已保存标题")
 
 
 class OverflowRecoveryTest(unittest.TestCase):

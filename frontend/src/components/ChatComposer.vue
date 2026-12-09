@@ -105,9 +105,9 @@ function flashNoModel(): void {
 }
 
 const contextTitle = computed(() => {
-  if (!chat.contextMax) return '上下文用量'
+  if (!chat.contextCapacity) return '上下文用量'
   const source = chat.contextTokens > 0 ? '' : '（尚无 API 用量，暂为 0）'
-  return `上下文 ${chat.contextTokens} / ${chat.contextMax} tokens${source}`
+  return `上下文 ${chat.contextTokens} / ${chat.contextCapacity} tokens${source}`
 })
 
 /** 1_234_567 -> "1.2M"：状态行与缓存面板里用的紧凑格式 */
@@ -941,7 +941,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="cache-meter"
-          :class="{ warm: chat.cachePercent >= 50 }"
+          :class="{ warm: chat.cacheWarm }"
           :aria-expanded="cacheOpen"
           aria-label="缓存命中详情"
           @focus="cacheOpen = true"
@@ -964,6 +964,10 @@ onBeforeUnmount(() => {
             <span class="cache-popover-value">{{ compactTokens(chat.cachePromptTokens) }}</span>
           </div>
           <div class="cache-popover-row">
+            <span class="cache-popover-label">输出</span>
+            <span class="cache-popover-value">{{ compactTokens(chat.cacheOutputTokens) }}</span>
+          </div>
+          <div class="cache-popover-row">
             <span class="cache-popover-label">模型请求</span>
             <span class="cache-popover-value">{{ chat.cacheRequests }}</span>
           </div>
@@ -981,6 +985,10 @@ onBeforeUnmount(() => {
               <span class="cache-popover-label">本轮提示词</span>
               <span class="cache-popover-value">{{ compactTokens(chat.turnPromptTokens) }}</span>
             </div>
+            <div class="cache-popover-row">
+              <span class="cache-popover-label">本轮输出</span>
+              <span class="cache-popover-value">{{ compactTokens(chat.turnOutputTokens) }}</span>
+            </div>
           </template>
         </div>
       </div>
@@ -988,8 +996,8 @@ onBeforeUnmount(() => {
         {{ chat.turns }} 轮<template v-if="chat.steps"> · {{ chat.steps }} 步</template>
       </span>
       <div class="composer-status-item context-stat" :title="contextTitle">
-        <span v-if="chat.contextMax" class="context-tokens">
-          {{ compactTokens(chat.contextTokens) }} / {{ compactTokens(chat.contextMax) }}
+        <span v-if="chat.contextCapacity" class="context-tokens">
+          {{ compactTokens(chat.contextTokens) }} / {{ compactTokens(chat.contextCapacity) }}
         </span>
         <span class="context-ring">
           <svg viewBox="0 0 36 36" aria-hidden="true">

@@ -50,6 +50,7 @@ __all__ = [
     "SessionUsage",
     "usage_from_message",
     "fold_turn_usage",
+    "format_hit_percent",
     "format_hit_rate",
 ]
 
@@ -138,6 +139,7 @@ def usage_from_message(message: Any) -> TokenUsage | None:
 
     raw_input = _count(usage.get("input_tokens"))
     total = _count(usage.get("total_tokens"))
+    output = _count(usage.get("output_tokens")) or 0
     details = _mapping(usage.get("input_token_details"))
     output_details = _mapping(usage.get("output_token_details"))
 
@@ -148,17 +150,18 @@ def usage_from_message(message: Any) -> TokenUsage | None:
         cache_read = _count(usage.get("cache_read_tokens"))
     if cache_write is None:
         cache_write = _count(usage.get("cache_write_tokens"))
+    cache_total = (cache_read or 0) + (cache_write or 0)
 
     if raw_input is None:
         if total is None:
             return None
-        # Only a total: subtract what we know so prompt accounting stays additive.
-        raw_input = max(0, total - (cache_read or 0) - (cache_write or 0))
+        # Only a total: subtract the known output and cache buckets so the
+        # uncached prompt stays additive (prompt = input + read + write).
+        raw_input = max(0, total - output - cache_total)
 
-    output = _count(usage.get("output_tokens")) or 0
-    reasoning = _count(output_details.get("reasoning"))
-
-    cache_total = (cache_read or 0) + (cache_write or 0)
+    # Providers disagree on whether the cache buckets are inside input_tokens.
+    # The provider's own total decides; when it matches neither convention the
+    # total is untrustworthy and is dropped rather than propagated.
     included = cache_total > 0
     if cache_total and total is not None:
         if total == raw_input + output:
@@ -166,6 +169,15 @@ def usage_from_message(message: Any) -> TokenUsage | None:
         elif total == raw_input + output + cache_total:
             included = False
     uncached = max(0, raw_input - cache_total) if included else raw_input
+    derived_total = uncached + cache_total + output
+    if total is not None and total != derived_total:
+        total = None
+
+    # Reasoning is a subset of the output; a larger value is a provider bug and
+    # must not inflate a later aggregate.
+    reasoning = _count(output_details.get("reasoning"))
+    if reasoning is not None and reasoning > output:
+        reasoning = None
 
     return TokenUsage(
         input_tokens=uncached,
@@ -332,8 +344,40 @@ class SessionUsage:
         )
 
 
+def format_hit_percent(cache_read: int, prompt: int, digits: int = 1) -> str:
+    """Render the cache share of a prompt without rounding a partial hit to 100%.
+
+    ``cache_read`` and ``prompt`` are exact token counts, so the percentage is
+    computed with integer rounding and extra decimals are added only when the
+    requested precision would print ``100%`` for an incomplete hit.
+    """
+    if prompt <= 0 or cache_read < 0:
+        return ""
+    if cache_read >= prompt:
+        return "100%"
+    read = min(cache_read, prompt - 1)
+    places = max(0, int(digits))
+    while places <= 9:
+        scale = 10 ** places
+        units = (2 * read * 100 * scale + prompt) // (2 * prompt)
+        if units < 100 * scale:
+            whole, fraction = divmod(units, scale)
+            text = str(whole) if fraction == 0 else f"{whole}.{fraction:0{places}d}"
+            return f"{text}%"
+        places += 1
+    return "99.9%"
+
+
 def format_hit_rate(rate: float | None, digits: int = 1) -> str:
     """``0.9234`` -> ``"92.3%"``; unknown stays an empty string for the caller to omit."""
     if rate is None:
         return ""
-    return f"{rate * 100:.{digits}f}%"
+    if rate >= 1:
+        return "100%"
+    places = max(0, int(digits))
+    while places <= 9:
+        text = f"{max(0.0, rate) * 100:.{places}f}"
+        if float(text) < 100:
+            return f"{text}%"
+        places += 1
+    return "99.9%"
