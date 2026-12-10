@@ -265,6 +265,9 @@ export interface HistoryMessage {
   tool_name?: string
   tool_call_id?: string
   internal?: boolean
+  recovery?: boolean
+  error?: string
+  recovery_id?: string
   /** 用户按下停止后保留的部分回复 */
   stopped?: boolean
 }
@@ -466,6 +469,8 @@ export interface TodosData {
 export interface ChatDoneEvent {
   session_id: string
   text: string
+  error?: string
+  recovery_id?: string
   branch_through?: number | null
   tokens?: number
   token_source?: 'provider' | 'local' | string

@@ -44,6 +44,7 @@ from agents.context import (
     message_text,
     reasoning_text,
 )
+from agents.model_errors import model_failure_message
 from agents.usage import SessionUsage
 from config.settings import settings
 from tools.images import image_content_blocks
@@ -163,7 +164,8 @@ class ToolPayload(BaseModel):
 
 class ChatPayload(BaseModel):
     session_id: str | None = "default"
-    message: str
+    message: str = ""
+    recovery_id: str = ""
     workspace_id: str | None = None
     workspace: str | None = None  # 旧字段，仅用于兼容
     attachments: list[str] = []
@@ -359,6 +361,11 @@ def _serialize_messages(messages: Iterable[Any]) -> list[dict[str, Any]]:
                 item["internal"] = True
             if kwargs.get("alembic_stopped"):
                 item["stopped"] = True
+            if kwargs.get("alembic_recovery"):
+                item["recovery"] = True
+            if kwargs.get("alembic_error"):
+                item["error"] = kwargs["alembic_error"]
+                item["recovery_id"] = kwargs.get("alembic_recovery_id", "")
             time_ms = kwargs.get("alembic_time")
             if isinstance(time_ms, int):
                 item["time"] = time_ms
@@ -1156,8 +1163,8 @@ def create_app(
                             )
                         else:
                             yield _sse(kind, {"text": str(data)})
-            except Exception as exc:  # the frontend shows this as the turn error
-                yield _sse("error", {"message": str(exc)})
+            except Exception as exc:
+                yield _sse("error", {"message": model_failure_message(exc)})
 
         return StreamingResponse(
             stream(),
@@ -1601,7 +1608,8 @@ def create_app(
     @app.post("/api/chat")
     def chat(payload: ChatPayload):
         message = (payload.message or "").strip()
-        if not message and not payload.attachments and not payload.subagent_id:
+        recovery_id = payload.recovery_id.strip()
+        if not message and not payload.attachments and not payload.subagent_id and not recovery_id:
             raise HTTPException(400, "消息不能为空")
 
         model_cfg = models.active()
@@ -1610,7 +1618,26 @@ def create_app(
 
         # 没有 session_id 时直接创建新会话：在工作区里直接输入发送即可开始对话。
         session_id = (payload.session_id or "").strip() or _new_session_id()
+        if recovery_id:
+            if not payload.session_id or message or payload.attachments or payload.process_id or payload.subagent_id:
+                raise HTTPException(400, "恢复回复必须使用原会话和恢复点")
+            _, previous = sessions.load(session_id)
+            payload.workspace_id = previous.workspace_id or None
+            payload.workspace = previous.workspace_path
+            payload.internal = True
+            message = (
+                "Continue the last interrupted reply using only the conversation and recorded tool results. "
+                "Do not claim that an operation succeeded if its result is missing. "
+                "Explain any remaining work that requires tools."
+            )
         workspace_id, workspace = resolve_workspace(payload.workspace_id, payload.workspace)
+
+        def valid_recovery() -> bool:
+            visible = sessions.load_display(session_id)
+            return bool(visible and visible[-1].additional_kwargs.get("alembic_recovery_id") == recovery_id)
+
+        if recovery_id and not valid_recovery():
+            raise HTTPException(409, "恢复点已失效，请刷新对话")
 
         if payload.attachments:
             if len(payload.attachments) > 10:
@@ -1648,7 +1675,7 @@ def create_app(
                 app.state.continued_processes.add(payload.process_id)
 
         # 子代理的完成通知要进入父模型上下文；即使用户先发了新消息，也一并带上。
-        pending_notifications = app.state.subagents.drain_notifications(session_id)
+        pending_notifications = [] if recovery_id else app.state.subagents.drain_notifications(session_id)
 
         if payload.subagent_id:
             with app.state.continued_lock:
@@ -1668,6 +1695,7 @@ def create_app(
         # 审批要在「流还在 yield」的时候等浏览器回执，所以把对话放进工作线程，
         # 主线程只负责从队列里取事件往外发；否则工具线程一阻塞，事件就发不出去。
         events: queue.Queue[tuple[str, dict] | None] = queue.Queue()
+        stream_disconnected = threading.Event()
 
         def emit(kind: str, data: dict) -> None:
             events.put((kind, data))
@@ -1722,10 +1750,9 @@ def create_app(
                 session_id, ToolActivation()
             )
             cancel_event = threading.Event()
-            app.state.cancels[session_id] = cancel_event
             agent, summarizer = app.state.runtime_factory(
                 model_cfg,
-                tools.enabled_tools(),
+                set() if recovery_id else tools.enabled_tools(),
                 workspace,
                 tool_configs=tools.configs(),
                 approval=gate,
@@ -1736,44 +1763,49 @@ def create_app(
                 emit=emit,
                 request_text=request_text,
                 terminal=terminal,
-                activation=activation,
+                activation=ToolActivation() if recovery_id else activation,
                 cancel_event=cancel_event,
                 sandbox=app.state.sandbox,
-                    subagents=app.state.subagents,
+                subagents=None if recovery_id else app.state.subagents,
                 workspace_id=workspace_id,
                 subagent_models=prefs.get("subagent_models") or {},
                 image_model=models.active_image(),
                 custom_prompt=app.state.prompts.selected_content(),
             )
         except Exception as exc:
-            if "cancel_event" in locals():
-                app.state.cancels.pop(session_id, None)
             raise HTTPException(400, str(exc)) from exc
-
-        session = ChatSession(
-            agent,
-            session_id,
-            store=sessions,
-            summarizer=summarizer,
-            workspace_id=workspace_id,
-            workspace_path=workspace,
-            model_context_window=model_cfg.context_length or None,
-            max_output_tokens=model_cfg.max_output_tokens or None,
-            keep_first_turn=bool(prefs.get("compact_keep_first_turn")),
-            cancel_event=cancel_event,
-            on_compaction=emit,
-            defer_title=True,
-            title_lock=app.state.locks[session_id],
-        )
 
         def run_turn() -> None:
             lock = app.state.locks[session_id]
             try:
                 with lock:
+                    # 候选恢复点要在本轮真正开始时再核对，防止并发请求重复恢复。
+                    if recovery_id and not valid_recovery():
+                        events.put(("error", {"message": "恢复点已失效，请刷新对话"}))
+                        return
+                    app.state.cancels[session_id] = cancel_event
+                    session = ChatSession(
+                        agent,
+                        session_id,
+                        store=sessions,
+                        summarizer=summarizer,
+                        workspace_id=workspace_id,
+                        workspace_path=workspace,
+                        model_context_window=model_cfg.context_length or None,
+                        max_output_tokens=model_cfg.max_output_tokens or None,
+                        keep_first_turn=bool(prefs.get("compact_keep_first_turn")),
+                        cancel_event=cancel_event,
+                        on_compaction=emit,
+                        defer_title=True,
+                        title_lock=lock,
+                    )
                     for kind, data in session.ask_stream(
                         message,
                         internal=payload.internal,
                         images=image_blocks,
+                        preserve_failure=True,
+                        recovery=bool(recovery_id),
+                        stream_disconnected=stream_disconnected,
                     ):
                         if kind == "delta":
                             events.put(("delta", {"text": data}))
@@ -1794,7 +1826,7 @@ def create_app(
                             stats = session.stats()
                             branch_through = (
                                 len(session.display_messages)
-                                if data.new_messages and is_branch_reply(data.new_messages[-1])
+                                if data.persisted and data.new_messages and is_branch_reply(data.new_messages[-1])
                                 else None
                             )
                             events.put(
@@ -1809,6 +1841,8 @@ def create_app(
                                         "context_window": stats["context_window"],
                                         "messages": len(session.messages),
                                         "branch_through": branch_through,
+                                        "error": data.error,
+                                        "recovery_id": data.recovery_id,
                                         "turns": session.meta.turns,
                                         # 本轮 + 会话累计用量，含提供方的缓存读/写桶
                                         "usage": data.usage_dict(),
@@ -1850,7 +1884,8 @@ def create_app(
                 # 只有客户端中途断开/流异常才取消本轮。正常结束不能置位：后台
                 # 子代理还持有这个事件，正常完成若置位会把它们误判为被取消，
                 # 表现为只有思考、没有最终报告。
-                if not completed:
+                if not completed and not cancel_event.is_set():
+                    stream_disconnected.set()
                     cancel_event.set()
                 question_broker.close()
                 broker.close()

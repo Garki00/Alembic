@@ -29,6 +29,8 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import ConfigDict, Field, SecretStr
 
+from agents.model_errors import provider_response_error
+
 __all__ = ["ChatResponses"]
 
 _DEFAULT_BASE = "https://api.openai.com/v1"
@@ -365,18 +367,8 @@ class ChatResponses(BaseChatModel):
         return kwargs
 
     @staticmethod
-    def _error(response: httpx.Response) -> RuntimeError:
-        try:
-            body = response.json()
-        except ValueError:
-            body = {}
-        detail = body.get("error") if isinstance(body, dict) else None
-        message = ""
-        if isinstance(detail, dict):
-            message = str(detail.get("message") or "")
-        if not message:
-            message = response.text[:400]
-        return RuntimeError(f"Responses API error ({response.status_code}): {message}")
+    def _error(response: httpx.Response) -> Exception:
+        return provider_response_error(response, "Responses")
 
     # ---- invocation ----
     def _generate(

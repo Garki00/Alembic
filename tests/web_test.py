@@ -9,10 +9,16 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
+import httpx
 from fastapi.testclient import TestClient
+from langchain.agents import create_agent
+from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, SystemMessage, ToolMessage
 
+from agents.agent import build_middleware
+from agents.anthropic_messages import ChatAnthropicMessages
 from agents.context import SessionMeta
+from config.settings import settings
 from web.server import create_app
 
 
@@ -623,6 +629,120 @@ class WebWorkspaceTest(unittest.TestCase):
         response = self.client.post("/api/sessions/original/branch")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(store.load_display(response.json()["session"]["id"]), messages)
+
+    def test_failed_stream_recovers_from_saved_tool_results_without_tools(self):
+        self.create_provider()
+        workspace = self.create_workspace()
+        calls = []
+        prompts = []
+
+        class InterruptedAgent:
+            def stream(self, payload, stream_mode=None):
+                history = payload["messages"]
+                call = AIMessage("", tool_calls=[{"id": "write-1", "name": "write_file", "args": {}}])
+                result = ToolMessage("文件已保存", tool_call_id="write-1", name="write_file")
+                yield ("values", {"messages": [*history, call, result]})
+                yield ("messages", (AIMessageChunk(content="已完成第一步"), None))
+                raise RuntimeError("upstream raw diagnostic")
+
+        class RecoveryAgent:
+            def stream(self, payload, stream_mode=None):
+                history = payload["messages"]
+                prompts.extend(history)
+                yield ("values", {"messages": [*history, AIMessage("恢复后的回复")]})
+
+        def factory(_model, enabled_tools, _workspace, **_kwargs):
+            calls.append(set(enabled_tools))
+            return (InterruptedAgent() if len(calls) == 1 else RecoveryAgent()), None
+
+        self.app.state.runtime_factory = factory
+        session_id = "recovery-demo"
+        path = f"/api/sessions/{session_id}/messages"
+
+        def events(response):
+            self.assertEqual(response.status_code, 200, response.text)
+            return {
+                frame.splitlines()[0].removeprefix("event: "):
+                json.loads(frame.splitlines()[1].removeprefix("data: "))
+                for frame in response.text.strip().split("\n\n")
+            }
+
+        failed = events(self.client.post("/api/chat", json={
+            "session_id": session_id, "workspace_id": workspace["id"], "message": "生成文件",
+        }))["done"]
+        self.assertTrue(failed["error"])
+        self.assertEqual(failed["text"], "已完成第一步")
+        self.assertNotIn("upstream raw diagnostic", str(failed))
+        saved = self.client.get(path).json()["messages"]
+        self.assertEqual(saved[-2]["content"], "文件已保存")
+        self.assertEqual(saved[-1]["content"], "已完成第一步")
+        self.assertEqual(saved[-1]["recovery_id"], failed["recovery_id"])
+        self.assertEqual(saved[-1]["error"], failed["error"])
+
+        recovery = {"session_id": session_id, "workspace_id": workspace["id"], "recovery_id": failed["recovery_id"]}
+        resumed = events(self.client.post("/api/chat", json=recovery))["done"]
+        self.assertEqual(resumed["text"], "恢复后的回复")
+        self.assertEqual(calls[1], set())
+        self.assertEqual(sum(isinstance(item, ToolMessage) for item in prompts), 1)
+        self.assertEqual(sum(item.type == "human" and item.content.startswith("生成文件") for item in prompts), 1)
+        saved = self.client.get(path).json()["messages"]
+        self.assertTrue(saved[-2]["internal"])
+        self.assertTrue(saved[-2]["recovery"])
+        stale = self.client.post("/api/chat", json=recovery)
+        self.assertEqual(stale.status_code, 409)
+
+    def test_failure_before_first_token_saves_request_without_fake_reply(self):
+        self.create_provider()
+        workspace = self.create_workspace()
+
+        class FailingAgent:
+            def invoke(self, _payload):
+                raise TimeoutError("raw upstream error must stay out of the reply")
+
+        self.app.state.runtime_factory = lambda *args, **kwargs: (FailingAgent(), None)
+        response = self.client.post("/api/chat", json={
+            "session_id": "timeout-demo", "workspace_id": workspace["id"], "message": "检查项目",
+        })
+        frames = [item.splitlines() for item in response.text.strip().split("\n\n")]
+        done = next(json.loads(lines[1][6:]) for lines in frames if lines[0] == "event: done")
+        self.assertEqual(done["text"], "")
+        self.assertEqual(done["error"], "模型响应超时。")
+        history = self.client.get("/api/sessions/timeout-demo/messages").json()["messages"]
+        self.assertEqual([item["role"] for item in history], ["user"])
+        self.assertEqual(history[0]["content"], "检查项目")
+        self.assertEqual(history[0]["recovery_id"], done["recovery_id"])
+
+    def test_model_retry_reports_authentication_and_timeout_outside_reply(self):
+        self.create_provider()
+        workspace = self.create_workspace()
+        authentication = ChatAnthropicMessages._error(httpx.Response(
+            401, json={"error": {"message": "无效的令牌 (request id: private-diagnostic)"}},
+        ))
+
+        def factory(*args, **kwargs):
+            middleware = build_middleware()
+            middleware[0].initial_delay = 0
+            return create_agent(FakeMessagesListChatModel(responses=[]), middleware=middleware), None
+
+        self.app.state.runtime_factory = factory
+        scenarios = (
+            ("auth-error", authentication, "API 密钥无效", 1),
+            ("timeout-error", httpx.ReadTimeout("private-diagnostic"), "模型响应超时", 2),
+        )
+        for session_id, exception, expected, attempts in scenarios:
+            with self.subTest(session_id=session_id), patch.object(settings, "model_max_retries", 1):
+                with patch.object(FakeMessagesListChatModel, "_generate", side_effect=exception) as generate:
+                    response = self.client.post("/api/chat", json={
+                        "session_id": session_id, "workspace_id": workspace["id"], "message": "检查项目",
+                    })
+                self.assertEqual(response.status_code, 200, response.text)
+                frames = [item.splitlines() for item in response.text.strip().split("\n\n")]
+                done = next(json.loads(lines[1][6:]) for lines in frames if lines[0] == "event: done")
+                self.assertEqual(done["text"], "")
+                self.assertIn(expected, done["error"])
+                self.assertNotIn("private-diagnostic", response.text)
+                self.assertNotIn("Model call failed", response.text)
+                self.assertEqual(generate.call_count, attempts)
 
     def test_chat_stream_finishes_before_a_slow_title_request(self):
         """The title request runs after the turn is durable and the SSE stream is closed."""

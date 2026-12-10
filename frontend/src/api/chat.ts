@@ -3,6 +3,7 @@ import { ApiError, apiUrl, authHeaders, errorDetail } from './client'
 export interface ChatPayload {
   session_id?: string | null
   message: string
+  recovery_id?: string
   workspace_id?: string
   attachments?: string[]
   internal?: boolean
@@ -31,6 +32,7 @@ export async function streamChat(
     body: JSON.stringify({
       session_id: payload.session_id || undefined,
       message: payload.message,
+      recovery_id: payload.recovery_id,
       workspace_id: payload.workspace_id || undefined,
       attachments: payload.attachments || [],
       internal: Boolean(payload.internal),

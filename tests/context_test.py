@@ -1430,6 +1430,28 @@ class StopGenerationTest(unittest.TestCase):
         self.assertEqual(session.messages[-1].content, "已经生成的")
         self.assertTrue(session.messages[-1].additional_kwargs.get("alembic_stopped"))
 
+    def test_disconnected_stream_keeps_a_recoverable_partial_reply(self):
+        cancel = threading.Event()
+        disconnected = threading.Event()
+        disconnected.set()
+        with workspace_tempdir() as tmp:
+            store = SessionStore(tmp)
+            session = ChatSession(
+                self.PartialStreamAgent(cancel),
+                "disconnected",
+                store=store,
+                hydrate=False,
+                cancel_event=cancel,
+            )
+            events = dict(session.ask_stream("写一段", stream_disconnected=disconnected))
+            self.assertNotIn("cancelled", events)
+            result = events["done"]
+            self.assertEqual(result.text, "前半后半")
+            self.assertEqual(result.error, "连接已中断。")
+            persisted = store.load_display("disconnected")[-1]
+            self.assertEqual(persisted.additional_kwargs["alembic_recovery_id"], result.recovery_id)
+            self.assertFalse(persisted.additional_kwargs.get("alembic_stopped"))
+
     def test_wrapped_model_is_drained_until_it_raises(self):
         event = threading.Event()
         agent = self.DrainingAgent(event)

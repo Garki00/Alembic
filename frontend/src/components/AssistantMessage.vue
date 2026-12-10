@@ -12,8 +12,14 @@ import SunIcon from './SunIcon.vue'
 import TurnSummary from './TurnSummary.vue'
 import WorkSteps from './WorkSteps.vue'
 
-const props = defineProps<{ turn: AssistantTurn; canBranch?: boolean; branching?: boolean }>()
-const emit = defineEmits<{ branch: [] }>()
+const props = defineProps<{
+  turn: AssistantTurn
+  canBranch?: boolean
+  branching?: boolean
+  canRecover?: boolean
+  recoveryDisabled?: boolean
+}>()
+const emit = defineEmits<{ branch: []; recover: [] }>()
 const workspace = useWorkspaceStore()
 const inspector = useInspectorStore()
 
@@ -60,7 +66,7 @@ const timingText = computed(() => {
   if (props.turn.streaming) return `已用时 ${formatDuration(now.value - start)}`
   const end = finishedAt.value
   if (!end) return ''
-  return `已完成，用时 ${formatDuration(end - start)}`
+  return `${props.turn.error ? '生成中断' : '已完成'}，用时 ${formatDuration(end - start)}`
 })
 
 const endTimeText = computed(() => formatStamp(finishedAt.value))
@@ -191,7 +197,37 @@ function openFileLink(event: MouseEvent): void {
         <span v-if="endTimeText" class="turn-time" :title="endTimeTitle">{{ endTimeText }}</span>
       </div>
 
-      <div v-if="turn.error" class="error-note">{{ turn.error }}</div>
+      <div v-if="turn.error && !turn.streaming" class="error-note assistant-error">
+        <div role="alert">
+          <strong>回复未完成</strong>
+          <p>{{ turn.error }}</p>
+          <p v-if="canRecover">可以使用当前模型，根据已保存的进度续写回复。</p>
+        </div>
+        <button
+          v-if="canRecover"
+          type="button"
+          class="btn-outline"
+          :disabled="recoveryDisabled"
+          title="仅根据已保存的进度续写回复"
+          @click="emit('recover')"
+        >恢复回复</button>
+      </div>
     </div>
   </div>
 </template>
+
+<style scoped>
+.assistant-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+  margin: 8px 0 0;
+  overflow-wrap: anywhere;
+}
+.assistant-error strong { font-weight: 600; }
+.assistant-error p { margin: 2px 0 0; }
+.assistant-error button { flex: none; }
+</style>

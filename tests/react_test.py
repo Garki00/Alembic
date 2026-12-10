@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from langchain.tools import tool
+from langchain_core.exceptions import ModelAuthenticationError
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from agents.approval import ApprovalGate, ApprovalPolicy
@@ -147,6 +148,13 @@ class ReActLoopTest(unittest.TestCase):
         result = agent.invoke({"messages": [HumanMessage(content="go")]})
         self.assertEqual(result["messages"][-1].content, "ok")
         self.assertEqual(len(model.prompts), 2)
+
+    def test_invalid_api_key_is_not_retried(self):
+        model = ScriptedModel([ModelAuthenticationError("invalid token"), "Final Answer: unexpected"])
+        agent = ReActAgent(model, [echo], "base", model_max_retries=3)
+        with self.assertRaises(ModelAuthenticationError):
+            agent.invoke({"messages": [HumanMessage(content="go")]})
+        self.assertEqual(len(model.prompts), 1)
 
     def test_mixed_action_and_final_answer_is_rejected(self):
         """A model that writes Action + Final Answer together must not skip the tool."""

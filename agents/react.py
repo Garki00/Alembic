@@ -25,6 +25,7 @@ import re
 from typing import Any, Iterator, Mapping, Sequence
 from uuid import uuid4
 
+from langchain_core.exceptions import ModelError
 from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
@@ -338,12 +339,8 @@ class ReActAgent:
                 scratchpad=scratchpad,
                 deferred=self.deferred_names,
             )
-            try:
-                response = self._ask_model(prompt)
-            except Exception as exc:  # exhausted retries
-                logger.exception("ReAct model call failed")
-                yield from self._finish(messages, f"I could not reach the model: {exc}", emit)
-                return
+            # 模型异常由会话层处理，用户回复中不写入供应商诊断。
+            response = self._ask_model(prompt)
 
             text = self._text_of(response).strip()
             logger.debug("ReAct step %s raw output: %s", step, text)
@@ -570,9 +567,11 @@ class ReActAgent:
             try:
                 return self._invoke_model(messages)
             except Exception as exc:
+                if isinstance(exc, ModelError) and not exc.is_retryable:
+                    raise
                 last_error = exc
                 if attempt < self.model_max_retries:
-                    logger.warning("ReAct model retry %s/%s: %s", attempt + 1, self.model_max_retries, exc)
+                    logger.warning("ReAct 模型重试 %s/%s：%s", attempt + 1, self.model_max_retries, type(exc).__name__)
                     continue
                 break
         raise last_error or RuntimeError("model call failed")

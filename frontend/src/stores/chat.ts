@@ -39,6 +39,7 @@ interface SendOptions {
   internal?: boolean
   processId?: string
   subagentId?: string
+  recoveryId?: string
   /** 内部续跑时在对话里显示的提示行 */
   note?: string
 }
@@ -92,6 +93,22 @@ export interface SessionStatus {
 // 当前正在写入的消息上下文。用户切换会话时递增，旧流的事件就不会污染新会话。
 let activeStream = 0
 let abortController: AbortController | null = null
+
+function cancelStream(sessionId: string | null, background: boolean): void {
+  const controller = abortController
+  if (!sessionId) {
+    controller?.abort()
+    return
+  }
+  // 先让服务端标记为手动停止，避免主动断开被保存成网络中断。
+  void fetch(apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}/cancel?background=${background ? 1 : 0}`), {
+    method: 'POST',
+    headers: authHeaders(),
+    credentials: 'include',
+    keepalive: true,
+    signal: AbortSignal.timeout(2000),
+  }).catch(() => { /* 服务端仍会从断流收尾。 */ }).finally(() => controller?.abort())
+}
 
 type ToolWorkEvent = Extract<WorkEvent, { kind: 'tool' }>
 
@@ -279,6 +296,21 @@ export function mapHistory(
   const turns: ChatTurn[] = []
   let assistant: AssistantTurn | null = null
   let lastUserTime: number | undefined
+  const ensureAssistant = (): AssistantTurn => {
+    if (!assistant) {
+      assistant = createAssistantTurn()
+      assistant.startedAt = lastUserTime
+      turns.push(assistant)
+    }
+    return assistant
+  }
+  const applyFailure = (message: HistoryMessage): void => {
+    if (!message.error) return
+    const turn = ensureAssistant()
+    turn.error = message.error
+    turn.recoveryId = message.recovery_id
+    turn.finishedAt = message.time
+  }
 
   // 压缩记录按「当时已有多少条可见消息」定位；刷新后插回同一位置。
   const pendingCompactions = new Map<number, CompactionRecord[]>()
@@ -322,7 +354,14 @@ export function mapHistory(
     emitCompactions(index)
     const message = items[index]
     if (message.role === 'user') {
-      if (message.internal) continue
+      if (message.internal) {
+        if (message.recovery) {
+          assistant = null
+          lastUserTime = message.time
+        }
+        applyFailure(message)
+        continue
+      }
       assistant = null
       const parsed = splitAttachmentBlock(message.content)
       turns.push({
@@ -333,14 +372,12 @@ export function mapHistory(
         createdAt: message.time,
       })
       lastUserTime = message.time
+      applyFailure(message)
       continue
     }
     if (message.role === 'assistant') {
-      if (!assistant) {
-        assistant = createAssistantTurn()
-        assistant.startedAt = lastUserTime
-        turns.push(assistant)
-      }
+      const assistant = ensureAssistant()
+      applyFailure(message)
       if (message.time) {
         assistant.startedAt = assistant.startedAt ?? lastUserTime
         assistant.finishedAt = message.time
@@ -372,10 +409,8 @@ export function mapHistory(
       continue
     }
     if (message.role === 'tool') {
-      if (!assistant) {
-        assistant = createAssistantTurn()
-        turns.push(assistant)
-      }
+      const assistant = ensureAssistant()
+      applyFailure(message)
       const content = message.content
       assistant.toolResults.push({
         id: message.tool_call_id,
@@ -493,6 +528,10 @@ export const useChatStore = defineStore('chat', {
     busy(state): boolean {
       return state.runningSessionId !== null
     },
+    recoverableTurn(state): AssistantTurn | undefined {
+      const latest = [...state.messages].reverse().find(turn => turn.kind === 'assistant')
+      return latest?.recoveryId ? latest : undefined
+    },
     /** 某个对话当前该显示的状态图标 */
     statusOf(state) {
       return (sessionId: string): SessionStatus | null => state.sessionStatus[sessionId] ?? null
@@ -593,37 +632,19 @@ export const useChatStore = defineStore('chat', {
     },
 
     stop(): void {
-      const sessionId = this.sessionId
-      if (sessionId) {
-        void fetch(apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}/cancel?background=1`), {
-          method: 'POST',
-          headers: authHeaders(),
-          credentials: 'include',
-          keepalive: true,
-        }).catch(() => { /* 断流时的兜底，服务端也会在 finally 里取消 */ })
-      }
+      cancelStream(this.sessionId, true)
       this.pendingContinuations = []
       this.pendingSubagentContinuations = []
       this.pendingQuestionAnswers = []
       this.pendingPraise = []
-      abortController?.abort()
     },
 
     stopStreamOnly(): void {
-      const sessionId = this.sessionId
-      if (this.streaming && sessionId) {
-        void fetch(apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}/cancel?background=0`), {
-          method: 'POST',
-          headers: authHeaders(),
-          credentials: 'include',
-          keepalive: true,
-        }).catch(() => { /* 切换会话失败时仍只断开本地流 */ })
-      }
+      cancelStream(this.streaming ? this.sessionId : null, false)
       this.pendingContinuations = []
       this.pendingSubagentContinuations = []
       this.pendingQuestionAnswers = []
       this.pendingPraise = []
-      abortController?.abort()
     },
 
     /** 把当前会话的实时状态存起来（只在运行中或有待审批/待选择时保留）。 */
@@ -947,7 +968,7 @@ export const useChatStore = defineStore('chat', {
     async send(message: string, workspaceId?: string, options: SendOptions = {}): Promise<void> {
       const text = message.trim()
       // 同一时刻只跑一轮：哪怕它属于另一个对话（切走后仍在跑）
-      if ((!text && !options.subagentId) || this.streaming || this.runningSessionId) return
+      if ((!text && !options.subagentId && !options.recoveryId) || this.streaming || this.runningSessionId) return
 
       const ui = useUiStore()
       const workspace = useWorkspaceStore()
@@ -1057,6 +1078,7 @@ export const useChatStore = defineStore('chat', {
       }
 
       let finalText = ''
+      let receivedDone = false
       let frame = 0
       const flush = () => {
         if (frame) {
@@ -1082,6 +1104,7 @@ export const useChatStore = defineStore('chat', {
           {
             session_id: this.sessionId || undefined,
             message: text,
+            recovery_id: options.recoveryId,
             workspace_id: workspaceId,
             attachments: options.attachments?.map((item) => item.path) || [],
             internal: Boolean(options.internal),
@@ -1385,8 +1408,11 @@ export const useChatStore = defineStore('chat', {
                 break
               }
               case 'done': {
+                receivedDone = true
                 const done = data as unknown as ChatDoneEvent
-                if (done.text !== undefined && !assistant.stopped) finalText = done.text
+                if (!assistant.stopped && (!done.error || done.text)) finalText = done.text ?? finalText
+                assistant.error = done.error || ''
+                assistant.recoveryId = done.recovery_id
                 assistant.branchThrough = done.branch_through ?? undefined
                 if (done.session_id && !this.sessionId) this.sessionId = done.session_id
                 const live = liveState()
@@ -1420,6 +1446,9 @@ export const useChatStore = defineStore('chat', {
           },
           controller.signal,
         )
+        if (!receivedDone && !controller.signal.aborted) {
+          throw new Error('连接已中断。请重新打开对话，查看服务端已保存的进度。')
+        }
       } catch (error) {
         if (!isCurrent()) return
         if (controller.signal.aborted) {
@@ -1428,9 +1457,7 @@ export const useChatStore = defineStore('chat', {
           }
           assistant.stopped = true
         } else {
-          const message = errorMessage(error)
-          assistant.error = `出错了：${message}`
-          ui.showToast(message, true)
+          assistant.error = errorMessage(error)
         }
       } finally {
         if (isCurrent()) {
@@ -1455,7 +1482,7 @@ export const useChatStore = defineStore('chat', {
           settleCompaction()
           this.bump()
           // 后台任务续跑只属于这个会话，切走了就不要在别的对话里发
-          if (isActive()) {
+          if (isActive() && !assistant.recoveryId) {
             window.setTimeout(() => {
               void this.drainContinuations()
               void this.drainSubagentContinuations()
@@ -1483,7 +1510,7 @@ export const useChatStore = defineStore('chat', {
     },
 
     async drainContinuations(): Promise<void> {
-      if (this.streaming) return
+      if (this.streaming || this.recoverableTurn) return
       const record = this.pendingContinuations.shift()
       if (!record) return
       const workspace = useWorkspaceStore()
@@ -1543,7 +1570,7 @@ export const useChatStore = defineStore('chat', {
     },
 
     async drainSubagentContinuations(): Promise<void> {
-      if (this.streaming || this.runningSessionId) return
+      if (this.streaming || this.runningSessionId || this.recoverableTurn) return
       const item = this.pendingSubagentContinuations.shift()
       if (!item) return
       // The notification may already have been delivered with a user message;
@@ -1580,7 +1607,7 @@ export const useChatStore = defineStore('chat', {
     },
 
     async drainQuestionAnswers(): Promise<void> {
-      if (this.streaming || this.runningSessionId) return
+      if (this.streaming || this.runningSessionId || this.recoverableTurn) return
       const index = this.pendingQuestionAnswers.findIndex(
         (item) => item.sessionId === this.sessionId,
       )

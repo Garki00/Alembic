@@ -367,6 +367,10 @@ App.vue onMounted
   取 `原标题(n)`。回复下方的分支按钮通过同一接口提交 `through_message`（可见历史中从 1
   开始计数的回复位置）。从中间分支时，使用该位置之前及该条回复的可见原文恢复模型上下文，
   避免沿用含有后续消息的摘要。对话列表中的分支继续复制整段对话。
+- 工作区对话遇到模型流异常时，`ChatSession` 保存本轮已返回的工具结果和部分正文，
+  将错误及恢复点标记写入可见历史。SSE `done` 分别返回 `text`、`error` 和
+  `recovery_id`。恢复时向 `POST /api/chat` 提交原 `session_id` 与 `recovery_id`，
+  服务端在会话锁内再次校验该恢复点仍位于历史末尾，然后用当前模型发起仅生成回复的内部轮次。
 - 左栏工具栏固定三个图标按钮（视图选项 / 搜索 / 添加工作区）；视图状态在
   `stores/ui.ts`（`sessionGrouping` / `sessionSort` / `manualOrder` / `searchOpen`）。
   `manualOrder` 只存在内存，切回最近更新即清空；拖动在列表内显示插入线。

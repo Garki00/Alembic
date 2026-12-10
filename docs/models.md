@@ -14,6 +14,10 @@
 
 OpenAI 兼容的流式响应通常只在最后一个分片上报 `usage`，但个别供应商（例如 SiliconFlow 的 Qwen）会在每个分片重复携带提示词用量并累加输出。LangChain 合并分片时会相加这些用量，客户端只保留最后一个分片的样本，避免提示词被分片数乘大。
 
+### 模型请求失败
+
+Anthropic Messages 和 OpenAI Responses 客户端把 401、403、429 和超时状态转换为 LangChain 的对应异常类型。401 表示密钥无效或已失效，403 表示密钥权限不足，两者都会立即结束当前模型调用。超时和限流按模型重试预算处理。重试耗尽后，异常进入会话的错误通道，在回复下方显示分类提示，供应商的原始响应只用于后端判定。
+
 ### 供应商图标与设置
 
 初始化向导、供应商设置和对话模型菜单共用 [ProviderIcon.vue](../frontend/src/components/ProviderIcon.vue)。组件通过 [providers.ts](../frontend/src/lib/providers.ts) 解析供应商标识，再按标识从 [provider-icons](../frontend/src/assets/provider-icons/) 加载同名 SVG。历史标识 `claude` 会解析为 `anthropic`。自定义或没有对应图标的供应商显示通用连接图标。

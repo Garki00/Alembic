@@ -123,6 +123,7 @@ export interface AssistantTurn {
   subagents: SubagentView[]
   praiseLines: string[]
   error: string
+  recoveryId?: string
   streaming: boolean
   stepsOpen: boolean
   stepsManual: boolean

@@ -18,6 +18,15 @@ const workspace = useWorkspaceStore()
 const scroller = ref<HTMLElement | null>(null)
 const branching = ref(false)
 
+function resumeReply(recoveryId?: string): void {
+  if (!chat.sessionId || !recoveryId || !workspace.activeModel || chat.busy) return
+  void chat.send('', workspace.activeWorkspaceId, {
+    internal: true,
+    recoveryId,
+    note: '根据已保存的进度恢复回复',
+  })
+}
+
 async function branchFrom(throughMessage?: number): Promise<void> {
   const sessionId = chat.sessionId
   if (!sessionId || throughMessage === undefined || branching.value) return
@@ -82,7 +91,10 @@ onMounted(() => { void nextTick(() => scrollToBottom(true)) })
         :turn="turn"
         :can-branch="Boolean(chat.sessionId)"
         :branching="branching"
+        :can-recover="Boolean(chat.sessionId && turn === chat.recoverableTurn)"
+        :recovery-disabled="chat.busy || !workspace.activeModel"
         @branch="branchFrom(turn.branchThrough)"
+        @recover="resumeReply(turn.recoveryId)"
       />
       <CompactionNotice v-else-if="turn.kind === 'compaction'" :turn="turn" />
       <div v-else class="system-note">{{ turn.text }}</div>

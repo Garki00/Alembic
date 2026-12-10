@@ -215,8 +215,9 @@ def build_middleware(
     tools or when the user cancels.
     """
 
+    # 重试耗尽时交给会话的错误通道，避免把供应商异常写成代理回复。
     middleware: list[AgentMiddleware] = [
-        ModelRetryMiddleware(max_retries=settings.model_max_retries),
+        ModelRetryMiddleware(max_retries=settings.model_max_retries, on_failure="error"),
     ]
     if settings.repeat_tool_reminder:
         middleware.append(

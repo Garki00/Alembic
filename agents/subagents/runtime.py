@@ -246,7 +246,7 @@ def build_child_agent(
 
     from agents.tool_exposure import ToolExposureMiddleware
 
-    middleware = [ModelRetryMiddleware(max_retries=settings.model_max_retries)]
+    middleware = [ModelRetryMiddleware(max_retries=settings.model_max_retries, on_failure="error")]
     if settings.repeat_tool_reminder:
         middleware.append(
             RepeatToolReminderMiddleware(tuple(settings.repeat_reminder_thresholds))

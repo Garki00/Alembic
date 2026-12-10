@@ -62,6 +62,7 @@ from agents.compaction import (
     select_shadow_start_by_budget,
 )
 from agents.model_cancel import ModelStreamCancelled
+from agents.model_errors import model_failure_message
 from agents.usage import SessionUsage, TurnUsage, fold_turn_usage, usage_from_message
 from config.settings import settings
 
@@ -859,6 +860,9 @@ class TurnResult:
     token_source: str = "estimate"
     #: 本轮所有模型请求折叠后的用量（含缓存读/写桶）
     usage: TurnUsage = field(default_factory=TurnUsage)
+    error: str = ""
+    recovery_id: str = ""
+    persisted: bool = False
 
     def usage_dict(self) -> dict[str, Any]:
         return self.usage.to_dict()
@@ -1128,6 +1132,9 @@ class ChatSession:
         *,
         internal: bool = False,
         images: Sequence[dict[str, Any]] | None = None,
+        preserve_failure: bool = False,
+        recovery: bool = False,
+        stream_disconnected: threading.Event | None = None,
     ):
         """Stream one question, yielding events in order:
 
@@ -1143,16 +1150,21 @@ class ChatSession:
         task: the message still enters the model context, but the frontend may hide it
         from the transcript instead of treating it as user input.
         """
-        compacted = self._begin_turn(question, internal=internal)
+        compacted = self._begin_turn(question, internal=internal, recovery=recovery)
         if compacted:
             yield ("compacted", None)
 
+        def finish_interrupted(history: list[BaseMessage], state: dict[str, Any] | None = None):
+            text = (state or {}).get("streamed_text") or ""
+            error = "连接已中断。" if stream_disconnected is not None and stream_disconnected.is_set() else ""
+            result = self._finish_interrupted(history, text, compacted, state=state, error=error)
+            if not error:
+                yield ("cancelled", {"text": text})
+            yield ("done", result)
+
         # 压缩也可能耗时：取消在压缩结束后立刻生效，不再发起主模型请求。
         if self._cancelled():
-            history = list(self.messages)
-            result = self._finish_stopped(history, "", compacted)
-            yield ("cancelled", {"text": ""})
-            yield ("done", result)
+            yield from finish_interrupted(list(self.messages))
             return
 
         # 提供方确认上下文溢出时：压缩头部后重发同一个请求（只重试一次）。
@@ -1171,14 +1183,7 @@ class ChatSession:
                 yield from self._stream_attempt(history, state, images)
             except BaseException as exc:
                 if self._cancelled() or isinstance(exc, ModelStreamCancelled):
-                    result = self._finish_stopped(
-                        history,
-                        state.get("streamed_text") or "",
-                        compacted,
-                        state=state,
-                    )
-                    yield ("cancelled", {"text": state.get("streamed_text") or ""})
-                    yield ("done", result)
+                    yield from finish_interrupted(history, state)
                     return
                 recovered = (
                     isinstance(exc, Exception)
@@ -1190,17 +1195,19 @@ class ChatSession:
                 if recovered:
                     attempt += 1
                     continue
+                if preserve_failure and isinstance(exc, Exception):
+                    yield ("done", self._finish_interrupted(
+                        history, state["streamed_text"], compacted, state=state,
+                        error=model_failure_message(exc),
+                    ))
+                    return
                 self.messages = history[:-1]
                 if self.display_messages:
                     self.display_messages.pop()
                 raise
 
             if state["cancelled"]:
-                result = self._finish_stopped(
-                    history, state.get("streamed_text") or "", compacted, state=state
-                )
-                yield ("cancelled", {"text": state.get("streamed_text") or ""})
-                yield ("done", result)
+                yield from finish_interrupted(history, state)
                 return
             break
 
@@ -1361,7 +1368,7 @@ class ChatSession:
                             },
                         )
         finally:
-            # 供取消路径落盘：异常/关闭时也可能已经吐出了部分正文。
+            # 供中断路径落盘：异常或取消时也可能已经吐出了部分正文。
             state["streamed_text"] = streamed_text
             # 无论是正常结束、取消还是异常，都释放上游流（HTTP 连接随之关闭）。
             close = getattr(iterator, "close", None)
@@ -1537,13 +1544,15 @@ class ChatSession:
         self.store.delete(self.session_id)
 
     # ---- 内部实现 ----
-    def _begin_turn(self, question: str, *, internal: bool = False) -> bool:
+    def _begin_turn(self, question: str, *, internal: bool = False, recovery: bool = False) -> bool:
         text = (question or "").strip()
         if not text:
             raise ValueError("问题不能为空")
         message = HumanMessage(content=text)
         if internal:
             message.additional_kwargs["alembic_internal"] = True
+        if recovery:
+            message.additional_kwargs["alembic_recovery"] = True
         # 记录发送时间：前端用它显示消息时间与「用时」。
         message.additional_kwargs["alembic_time"] = _now_ms()
         # 模型看到带时间戳的版本；用户可见的原文保持纯净。
@@ -1576,15 +1585,16 @@ class ChatSession:
         except Exception as exc:  # UI 事件失败不能影响压缩本身
             logger.warning("发送压缩事件失败：%s", exc)
 
-    def _finish_stopped(
+    def _finish_interrupted(
         self,
         history: list[BaseMessage],
         streamed_text: str,
         compacted: bool,
         *,
         state: dict[str, Any] | None = None,
+        error: str = "",
     ) -> TurnResult:
-        """Persist a stopped turn: completed tool steps + the partial reply.
+        """Persist completed tool steps and partial text after an interruption.
 
         Dropping the partial text would make the next reload disagree with the
         screen; dropping tool messages would lose the record of side effects the
@@ -1597,23 +1607,27 @@ class ChatSession:
         messages = _seal_cancelled_tool_calls(messages)
         text = streamed_text or ""
         last = messages[-1] if messages else None
-        if text:
-            if (
-                isinstance(last, AIMessage)
-                and not getattr(last, "tool_calls", None)
-                and message_text(last).strip() == text.strip()
-            ):
-                if isinstance(getattr(last, "additional_kwargs", None), dict):
-                    last.additional_kwargs["alembic_stopped"] = True
-            else:
-                stopped = AIMessage(content=text)
-                stopped.additional_kwargs["alembic_stopped"] = True
-                messages.append(stopped)
-        elif (
+        if text and not (
             isinstance(last, AIMessage)
-            and not getattr(last, "tool_calls", None)
-            and isinstance(getattr(last, "additional_kwargs", None), dict)
+            and not last.tool_calls
+            and message_text(last).strip() == text.strip()
         ):
+            last = AIMessage(content=text)
+            messages.append(last)
+        if error:
+            recovery_id = uuid4().hex
+            # 没有回复正文时直接标记最后一条真实消息，避免给供应商回放空的 assistant 消息。
+            marker = messages[-1] if len(messages) > len(history) else self.display_messages[-1]
+            marker.additional_kwargs.update(alembic_error=error, alembic_recovery_id=recovery_id)
+            result = self._finish_turn(history, messages, compacted, stopped=True)
+            result.text = next(
+                (message_text(message) for message in reversed(result.new_messages) if is_branch_reply(message)),
+                "",
+            )
+            result.error = error if result.persisted else f"{error} 恢复点未能保存。"
+            result.recovery_id = recovery_id if result.persisted else ""
+            return result
+        if isinstance(last, AIMessage) and not last.tool_calls:
             last.additional_kwargs["alembic_stopped"] = True
         return self._finish_turn(history, messages, compacted, stopped=True)
 
@@ -1670,7 +1684,7 @@ class ChatSession:
             elif self.summarizer is None or not self.defer_title:
                 # No model is available, or the caller wants the title now.
                 self.meta.title = self._first_turn_title()
-        self._persist()
+        persisted = self._persist()
         if (
             self.defer_title
             and first_turn
@@ -1687,6 +1701,7 @@ class ChatSession:
             compacted=compacted,
             token_source=source,
             usage=turn_usage,
+            persisted=persisted,
         )
 
     def _fallback_title(self) -> str:
@@ -1840,14 +1855,14 @@ class ChatSession:
         self.meta.updated_at = _now()
         self._persist()
 
-    def _persist(self) -> None:
+    def _persist(self) -> bool:
         # A deferred title may be written between this session's construction and
         # this write; keep the stored title instead of restoring an empty one.
         if not self.meta.title:
             stored_title = self.store.load_title(self.session_id)
             if stored_title:
                 self.meta.title = stored_title
-        self.store.save(
+        return self.store.save(
             self.session_id,
             self.messages,
             self.meta,
