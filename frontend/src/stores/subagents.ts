@@ -46,8 +46,6 @@ export const useSubagentStore = defineStore('subagents', {
     liveSteps: {} as Record<string, SubagentLiveStep[]>,
     /** Live assistant text per subagent. */
     liveText: {} as Record<string, string>,
-    /** Prompt of the run currently streaming, for the live conversation view. */
-    livePrompt: {} as Record<string, string>,
     /** Bumped on every live event so views can watch a scalar instead of deep arrays. */
     liveTick: 0,
   }),
@@ -127,7 +125,6 @@ export const useSubagentStore = defineStore('subagents', {
                 if (agentId) {
                   this.liveSteps[agentId] = []
                   this.liveText[agentId] = ''
-                  this.livePrompt[agentId] = String(data.prompt || '')
                   this.liveTick += 1
                 }
                 void this.refresh()

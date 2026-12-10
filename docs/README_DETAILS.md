@@ -11,7 +11,7 @@ ALEMBIC 是一个本地优先的智能体工作区。后端使用 Python + FastA
 - 命令输出实时推送；后台任务有独立视图，完成时主动通知并续跑。
 - 输入区支持导入附件、手动压缩上下文，并实时显示上下文占用比例。
 
-架构图、数据流和不可破坏的约定见 [HANDOVER.md](HANDOVER.md)。扩展安装与开发见[扩展指南](docs/extensions.md)；随应用分发的 Node、pnpm、Python 及验证方法见[内置运行时](docs/runtimes.md)。
+架构图、数据流和不可破坏的约定见 [HANDOVER.md](HANDOVER.md)。扩展安装与开发见 [扩展指南](extensions.md)，随应用分发的 Node、pnpm、Python 及验证方法见 [内置运行时](runtimes.md)。
 
 ## 目录
 
@@ -31,8 +31,8 @@ ALEMBIC 是一个本地优先的智能体工作区。后端使用 Python + FastA
 
 - Python 3.11 及以上
 - [uv](https://docs.astral.sh/uv/)
-- Node.js 与 npm
-- 命令沙盒：Windows 10 1809+ x64，本地 NTFS 工作区；首次安装需要管理员权限
+- Node.js（20.19–20.x 或 22.12+）与 npm
+- 原生命令沙盒需要 Windows 10 1809+ x64 和本地 NTFS 工作区。
 
 首次安装依赖：
 
@@ -44,13 +44,7 @@ npm install
 cd ..
 ```
 
-命令执行需要一次性初始化原生沙盒（用当前账户打开管理员 PowerShell；不要换成另一个管理员账户）：
-
-```powershell
-.\scripts\setup-sandbox.ps1
-```
-
-之后日常启动不需要管理员权限。没有初始化时，文件工具和对话仍可使用，但所有命令工具会返回 `sandbox_unavailable`。
+Windows 命令工具在启动命令时准备受限令牌和工作区权限。没有可用沙盒时，命令工具返回 `sandbox_unavailable`。
 
 一键启动后端与前端：
 
@@ -124,7 +118,13 @@ npm run preview     # 4173 端口预览，/api 仍代理到后端
 - 对话标题由模型根据首轮对话生成短标题；生成在首轮回复结束后的后台进行，不阻塞本轮完成与落盘。失败或没有可用模型时回退首条内容前 40 字，首轮被停止时直接使用这个回退标题。
 
 对话区支持流式输出、Markdown 渲染、上下文占用提示和停止生成。停止生成会关闭上游模型流，停止后续生成，已生成的部分回复会保留并标记为「已停止生成」；同时中断当前轮的前台命令，并停止当前会话正在运行的后台任务，其他会话的后台任务不受影响。工具调用与模型思考会按实际顺序显示为工作步骤；命令执行期间会实时显示输出。上下文压缩时会显示「正在压缩上下文」，完成后显示压缩条数，点开可以查看压缩后的摘要。一轮结束且存在文件改动时，独立卡片汇总修改了多少个文件、总新增 / 删除行数，点击文件名可以在右侧栏以 Diff View 打开，悬停文件名可以看到改动预览。
-代码块左上角显示围栏语言（未声明时显示 `text`），右上角提供复制按钮；点击后复制代码块内容并短暂显示「已复制」。
+代码块左上角显示语言，未声明时显示「纯文本」。长行在代码区内横向滚动。右上角图标按钮复制原始代码，成功时短暂显示勾号，失败时显示感叹号。已保存的主代理回复还可以从复制按钮右侧创建分支。新对话以该条回复为最后一条消息。
+
+#### Markdown 代码块高亮
+
+在 Markdown 围栏开头标注语言即可高亮，例如 `python`、`ts`、`bash` 或 `powershell`。前端使用 [Highlight.js](https://highlightjs.org/) 11.12.0 的常用语言包，并单独注册 PowerShell。常见语言包括 Python、JavaScript、TypeScript、HTML、CSS、JSON、YAML、Bash、SQL、Go、Rust、Java、C/C++ 与 Diff。未标注语言、语言不受支持或代码超过 30,000 字符时显示纯文本，以控制流式渲染开销。Mermaid 围栏继续渲染为图表。
+
+[markdown.ts](../frontend/src/lib/markdown.ts) 将高亮输出中的标记交给 DOMPurify 清洗，再转换为 Vue 节点。围栏的原始文本单独传给 [CodeBlock.vue](../frontend/src/components/CodeBlock.vue)，供纯文本显示和复制使用。语法颜色跟随深浅主题，代码正文使用随应用分发的 JetBrains Mono 字体。 [字体许可证](../frontend/public/jetbrains-mono-license.txt)
 
 空对话页顶部显示「工作目录：」加当前路径，点路径会展开工作区卡片：已列出的工作区都可以直接点击切换，底部「添加工作区」打开添加工作区的卡片。没有可用供应商时，这一位置改为显示「当前没有可用的供应商」和「立刻设置」按钮，原来的推荐问题不再显示；此时输入框仍可正常打字，但发送按钮呈不可用状态，点击（或按 Enter）不会发出请求，只在输入框下方提示「无可用模型」。
 
@@ -160,12 +160,13 @@ npm run preview     # 4173 端口预览，/api 仍代理到后端
 
 ### 2.6 设置
 
-设置入口是左上角齿轮，模型菜单底部的「管理供应商…」也会打开供应商页。设置分为四页：
+设置入口是左上角齿轮，模型菜单底部的「管理供应商…」也会打开供应商页。设置分为五页：
 
 - **通用**：权限模式（计划 / 构建 / 编辑 / 免审批，默认构建；切到免审批需要二次确认）、终端偏好（PowerShell / CMD / Git Bash / WSL，默认 PowerShell）、网页链接打开方式（应用内侧边栏 / 默认浏览器，默认侧边栏）、工作步骤展示档位（默认详细）、收起时机（默认回答结束后）、显示代码工作视图（默认关闭）。偏好保存在 `<home>/data/preferences.json`。输入框右下角的模式按钮可以只改当前会话，不改这里的默认值。
 - **权限**：编辑用户权限规则（拒绝 / 询问 / 允许），查看当前工作区的项目规则；规则按工具与命令、路径或域名匹配，保存在 `<home>/data/permissions.json`。
-- **供应商**：以供应商为单位添加 / 编辑 / 删除。一个供应商共用 Base URL 与 API Key；编辑时维护它自己的模型列表（模型 ID、显示名称、可选推理等级、温度），也可以从上游获取模型列表。API Key 只显示掩码，不回显原文。
-- **扩展**：顶部按「工具 / MCP / Skill」切换，各类按「内置 / 插件」折叠展示。工具可独立启用和配置，保留网格 / 列表视图；支持编辑安装目录、刷新插件、管理 MCP 服务器和 Skill 开关。工具密钥字段留空沿用旧值，通过「清除」清空。原有扩展工具加载数量及会话授权设置仍保留。安装格式、审批边界、旧分组迁移和 API 见[扩展指南](docs/extensions.md)。
+- **供应商**：以供应商为单位添加、编辑或删除。一个供应商共用 Base URL 和 API Key，可以维护或从上游获取模型列表。供应商卡片显示当前模型和密钥状态。 [供应商图标与协议](models.md#供应商图标与设置)
+- **扩展**：顶部按「工具 / MCP / Skill」切换，各类按「内置 / 插件」折叠展示。支持网格和列表视图、编辑安装目录、刷新插件、配置工具、管理 MCP 服务器，以及启停 Skill。工具密钥字段留空沿用旧值，通过「清除」清空。 [扩展指南](extensions.md)
+- **自定义**：管理提示词和角色，支持网格与列表视图。可选用内置提示词或自定义提示词，也可设置角色说明、头像和信息字段。
 
 ### 2.7 工作步骤
 
@@ -332,7 +333,7 @@ Final Answer: ...
 
 ### 5.1 工具注册表
 
-内置工具的声明写在各自模块的 `TOOL_ENTRIES`（与实现、docstring、`ToolSpec.fields` 同一文件），`tools/registry.py` 按固定顺序汇总为 `TOOL_SPECS`。扩展管理器把发现的工具发布到同一张表，网页设置、网页对话和命令行均从它派生。旧分组自动迁移为 version 4 的独立工具设置，调用行为保持兼容；安装说明见[扩展指南](docs/extensions.md)。
+内置工具的声明写在各自模块的 `TOOL_ENTRIES`（与实现、docstring、`ToolSpec.fields` 同一文件），`tools/registry.py` 按固定顺序汇总为 `TOOL_SPECS`。扩展管理器把发现的工具发布到同一张表，网页设置、网页对话和命令行均从它派生。旧分组自动迁移为 version 4 的独立工具设置，调用行为保持兼容；安装说明见[扩展指南](extensions.md)。
 
 | 条目 | 暴露给模型的工具 | 风险 | 默认 | 加载 |
 | --- | --- | --- | --- | --- |
@@ -625,35 +626,9 @@ Error: [read_required] 写入前必须先读取 a.txt 的现有内容。
 
 ### 6.4 命令沙盒
 
-命令不会以桌面用户身份直接执行。Windows 后端为命令创建独立的低权限本地用户，并通过 ACL、Job Object 和离线模式下的 Windows Firewall 约束：
+Windows 后端以受限令牌和低完整性级别启动命令。工作区和每次任务的临时目录是可写范围；读取与网络仍受 Windows ACL 和系统权限约束。子进程使用筛选后的环境变量，支持按进程树取消。
 
-- 首次使用需要以管理员身份运行一次 `scripts\setup-sandbox.ps1`；它创建 `AlembicSbxOffline` / `AlembicSbxOnline` 两个标准用户、离线防火墙规则和 DPAPI 保护的凭据文件（Windows 本地账户名上限 20 字符，可用 `-OfflineUser` / `-OnlineUser` 改成自己的名字）。
-- 这两个账户默认从登录 / 切换用户界面隐藏（`SpecialAccounts\UserList` 里写 0），避免误登录和暴露面；`runas`、`LogonUser`、`CreateProcessWithLogonW` 仍然可以正常使用它们。恢复显示用 `scripts\hide-sandbox-users.ps1 -Show`，初始化时想保持显示用 `setup-sandbox.ps1 -Visible`。
-- 应用日常运行不需要管理员权限，也不以管理员身份运行。
-- 工作区授予沙盒用户 `Modify`；应用数据目录、`.ssh` / `.aws` / `.kube` / `.gnupg` / `.docker`、`.netrc` / `.npmrc` / `.pypirc`、私钥和工作区 `.env` 加 deny ACE。
-- 子进程自动加入 Job Object；停止生成、超时、客户端断开都会结束整个进程树。
-- 网络策略：
-  - `offline`：完全断网，仍由按用户匹配的 Windows Firewall 阻断。
-  - `allow`：在线账户没有防火墙限制，只向子进程注入 `HTTP_PROXY` / `HTTPS_PROXY` 等环境变量；命令可以忽略代理直连。代理仅用于配合客户端，不是网络边界。
-- 默认网络策略是 `allow`；“离线 / 允许”切换在「设置 → 通用 → 命令沙盒」中完成。`data/sandbox.json` 里的 `allowed_domains` 只作为旧配置保留，不再限制在线模式。
-- 从旧版升级后需要重新运行一次 `scripts\setup-sandbox.ps1`，删除在线账户遗留的防火墙规则；旧版 setup 标记不会被视为就绪。
-- 沙盒不可用（未初始化、代理端口被占用、工作区不是本地 NTFS 等）时，命令工具返回 `Error: [sandbox_unavailable]`，不会回退到宿主机执行。
-- Windows 沙盒下不能选择 WSL 终端：WSL 由独立服务启动，不能保证继承沙盒用户和 Job Object；需要 WSL 时使用独立的 Linux 沙盒后端。
-- 文件工具仍使用工作区路径校验和应用层凭据保护；它们不是通过这个子进程沙盒执行的。
-- 当前原生后端只覆盖 Windows；Linux/macOS 在对应后端落地前，命令工具同样失败关闭，不会退回宿主机执行。
-
-```powershell
-# 管理员 PowerShell，在仓库根目录执行一次
-.\scripts\setup-sandbox.ps1
-.\scripts\setup-sandbox.ps1 -Verify
-.\scripts\setup-sandbox.ps1 -Visible     # 初始化但不隐藏沙盒账户
-# 登录界面显示/隐藏沙盒账户（不影响沙盒本身）
-.\scripts\hide-sandbox-users.ps1
-.\scripts\hide-sandbox-users.ps1 -Show
-.\scripts\hide-sandbox-users.ps1 -Verify
-# 卸载
-.\scripts\setup-sandbox.ps1 -Uninstall
-```
+没有可用沙盒时，命令工具返回 `Error: [sandbox_unavailable]`。当前原生命令后端只支持 Windows。文件工具使用独立的工作区路径校验。设置中的「命令沙盒」显示状态和不可用原因。 [仓库约定](../AGENTS.md#命令执行与沙盒)
 
 ### 6.5 超时与失败关闭
 
@@ -678,7 +653,7 @@ Error: [read_required] 写入前必须先读取 a.txt 的现有内容。
 .\.venv\Scripts\python.exe main.py --list-sessions          # 列出已保存的会话
 ```
 
-命令行默认工作区是当前目录，可用 `WORKSPACE_DIR` 指定。文件类工具直接读写所在目录；审批读取通用设置里的权限模式（默认「构建」），命令执行前会在终端询问。命令同样经过沙盒；未运行 `setup-sandbox.ps1` 时命令工具会返回 `sandbox_unavailable`。
+命令行默认工作区是当前目录，可用 `WORKSPACE_DIR` 指定。文件类工具直接读写所在目录；审批读取通用设置里的权限模式（默认「构建」），命令执行前会在终端询问。命令同样经过沙盒；没有可用沙盒时命令工具会返回 `sandbox_unavailable`。
 
 命令行与网页端有两处独立配置：
 
@@ -721,7 +696,6 @@ Error: [read_required] 写入前必须先读取 a.txt 的现有内容。
 | `<home>/data/tools.json` | 工具启用状态与参数 |
 | `<home>/data/workspace.json` | 命名工作区列表与当前激活项 |
 | `<home>/data/preferences.json` | 权限模式、终端偏好、链接打开方式、工作步骤展示、收起时机、代码工作视图 |
-| `<home>/data/sandbox.json` | 沙盒网络模式、允许域名与端口 |
 | `<home>/data/sandbox-users.json` | 沙盒本地用户的 DPAPI 加密凭据（仅当前用户可读） |
 | `<home>/data/sandbox-setup.json` | 沙盒初始化标记 |
 | `<home>/memory/*.json` | 会话历史 |
@@ -787,7 +761,7 @@ Error: [read_required] 写入前必须先读取 a.txt 的现有内容。
 
 ### 8.3 重置配置
 
-[scripts/reset-config.ps1](scripts/reset-config.ps1) 会清除当前与默认数据目录下的 `data/`，以及仓库里会被首次启动复制过去的示例 `data/`。默认不会改动代码、`.env`、工作区文件或会话历史。
+[scripts/reset-config.ps1](../scripts/reset-config.ps1) 会清除当前与默认数据目录下的 `data/`，以及仓库里会被首次启动复制过去的示例 `data/`。默认不会改动代码、`.env`、工作区文件或会话历史。
 
 ```powershell
 # 双击 scripts\reset-config.cmd 也可以
@@ -866,9 +840,7 @@ tools/
   winjob.py             Windows Job Object：按进程树停止命令
   sandbox/
     base.py             沙盒策略 / 状态 / 进程协议
-    windows.py          专用本地用户、ACL、Job Object、命令启动
-    proxy.py            本机 HTTP CONNECT 代理（允许模式下直通）
-    config.py           data/sandbox.json 配置
+    windows_acl.py      Windows 受限令牌、工作区 ACL 与命令启动
 web/
   server.py             路由、SSE、审批、工作区、供应商、进程视图
   runtime.py            按当前设置装配 Agent
@@ -879,29 +851,17 @@ frontend/
   vite.config.ts        /api 代理与 5173 / 4173 端口
 scripts/
   dev.ps1 dev.cmd       一键启动开发环境
-  setup-sandbox.ps1     管理员一次性初始化命令沙盒
-  hide-sandbox-users.ps1 隐藏/恢复沙盒账户在登录界面的显示
-  verify-sandbox.ps1    校验沙盒用户、防火墙与配置
+  provision_runtimes.py 下载、校验内置 Python、Node.js 与 pnpm
   reset-config.ps1      重置配置
-<<<<<<< HEAD
-<<<<<<< HEAD
-desktop/                Electron 外壳（暂未适配当前前端）
-packaging/              PyInstaller 后端打包
-=======
-desktop/                Electron 外壳（静态前端 + /api 代理 + 卸载界面）
-packaging/              PyInstaller、NSIS 页面/位图、发布编排、安装/卸载脚本
->>>>>>> feature/subagent
-=======
-desktop/                Electron 外壳（静态前端 + /api 代理 + 卸载界面）
-packaging/              PyInstaller、NSIS 页面/位图、发布编排、安装/卸载脚本
->>>>>>> bf63714e09c266e1b2c1f51d1bf60c3928816b09
+desktop/                Electron 外壳（静态前端、API 代理与卸载界面）
+packaging/              PyInstaller、NSIS 与发布编排
 tests/                  *_test.py，全部离线
 ```
 
 ### 9.2 测试
 
 ```powershell
-# 后端：467 个离线测试
+# 后端离线测试
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p "*_test.py" -v
 
 # 前端：类型检查 + 生产构建
@@ -909,54 +869,8 @@ cd frontend
 npm run build
 ```
 
-测试覆盖时间工具、会话持久化、上下文压缩（含前缀回放与检查点不变量）、缓存用量折算与聚合、溢出恢复、命令行交互、网页接口、工具注册表与错误契约、ReAct 循环、文件工具、原子批量编辑与回滚、文档抽取、网页抓取、任务清单、提问中继、后台进程、实时命令输出与取消、沙盒策略与域名匹配、附件与上下文压缩接口、工具审批。全部离线运行，不调用真实模型。原生 Windows 沙盒的集成探针需要管理员初始化后单独运行，见 `scripts/verify-sandbox.ps1`。当前有一个依赖宿主终端的 Git Bash 用例在环境不具备时会跳过。
+后端测试全部离线运行。沙盒用例使用假后端，前端在生产构建时完成类型检查。
 
 ### 9.3 桌面外壳与打包
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-桌面版尚未适配当前的前后端分离结构：
-=======
-桌面版已经恢复，安装器改为原生 NSIS：
->>>>>>> bf63714e09c266e1b2c1f51d1bf60c3928816b09
-
-- `desktop/frontend-server.js` 提供 `frontend/dist`，把 `/api` 反向代理到 Python
-  sidecar；首次 `/?token=` 设置 HttpOnly Cookie 并正常返回页面。
-- 主窗口无边框自定义标题栏（关于 / 最小化 / 最大化还原 / 关闭），关于窗口显示
-  名称和版本；标题栏不显示 ALEMBIC，应用菜单移除。
-- `packaging/build-release.ps1` 串联前端、PyInstaller 后端、Electron 应用、
-  NSIS 位图和安装器；`-Dev` 只改变安装包 / exe / 安装目录名称，产物在
-  `build/release/out`。
-- `packaging/nsis/installer.nsh` 提供无原生边框、自绘纸色标题栏的 NSIS 选项页，显示
-  安装位置和桌面 / 开始菜单两个快捷方式；运行时和 Windows 命令沙盒固定安装。
-- `packaging/install/nsis-postinstall.ps1` 校验运行时、创建沙盒、写快捷方式 /
-  卸载项 / `install.json`。卸载界面在 `desktop/uninstall.html`。
-- 安装器和主程序默认管理员；版本、扩展点、代码签名和故障排查见
-  [packaging.md](packaging.md)。
-
-<<<<<<< HEAD
-浏览器使用不受影响。Electron 环境坑与打包细节保留在 [desktop/README.md](desktop/README.md) 和 [HANDOVER.md](HANDOVER.md)。前端自己的说明见 [frontend/README.md](frontend/README.md)。
-=======
-桌面版已经恢复，安装器改为原生 NSIS：
-
-- `desktop/frontend-server.js` 提供 `frontend/dist`，把 `/api` 反向代理到 Python
-  sidecar；首次 `/?token=` 设置 HttpOnly Cookie 并正常返回页面。
-- 主窗口无边框自定义标题栏（关于 / 最小化 / 最大化还原 / 关闭），关于窗口显示
-  名称和版本；标题栏不显示 ALEMBIC，应用菜单移除。
-- `packaging/build-release.ps1` 串联前端、PyInstaller 后端、Electron 应用、
-  NSIS 位图和安装器；`-Dev` 只改变安装包 / exe / 安装目录名称，产物在
-  `build/release/out`。
-- `packaging/nsis/installer.nsh` 提供无原生边框、自绘纸色标题栏的 NSIS 选项页，显示
-  安装位置和桌面 / 开始菜单两个快捷方式；运行时和 Windows 命令沙盒固定安装。
-- `packaging/install/nsis-postinstall.ps1` 校验运行时、创建沙盒、写快捷方式 /
-  卸载项 / `install.json`。卸载界面在 `desktop/uninstall.html`。
-- 安装器和主程序默认管理员；版本、扩展点、代码签名和故障排查见
-  [packaging.md](packaging.md)。
-
-Electron 环境坑保留在 [desktop/README.md](desktop/README.md) 和
-[HANDOVER.md](HANDOVER.md)。前端自己的说明见 [frontend/README.md](frontend/README.md)。
->>>>>>> feature/subagent
-=======
-Electron 环境坑保留在 [desktop/README.md](desktop/README.md) 和
-[HANDOVER.md](HANDOVER.md)。前端自己的说明见 [frontend/README.md](frontend/README.md)。
->>>>>>> bf63714e09c266e1b2c1f51d1bf60c3928816b09
+Electron 提供前端静态文件，将 `/api` 代理到本地 Python 后端，并管理窗口和托盘。`packaging/build-release.ps1` 构建前端、PyInstaller 后端和 Electron，随后生成 NSIS 安装包。安装位置可在向导中选择，产物位于 `build/release/out/`。 [桌面安装包与发布流程](packaging.md) · [Electron 开发说明](../desktop/README.md) · [前端开发说明](../frontend/README.md)

@@ -14,6 +14,14 @@
 
 OpenAI 兼容的流式响应通常只在最后一个分片上报 `usage`，但个别供应商（例如 SiliconFlow 的 Qwen）会在每个分片重复携带提示词用量并累加输出。LangChain 合并分片时会相加这些用量，客户端只保留最后一个分片的样本，避免提示词被分片数乘大。
 
+### 供应商图标与设置
+
+初始化向导、供应商设置和对话模型菜单共用 [ProviderIcon.vue](../frontend/src/components/ProviderIcon.vue)。组件通过 [providers.ts](../frontend/src/lib/providers.ts) 解析供应商标识，再按标识从 [provider-icons](../frontend/src/assets/provider-icons/) 加载同名 SVG。历史标识 `claude` 会解析为 `anthropic`。自定义或没有对应图标的供应商显示通用连接图标。
+
+- 11 个内置品牌 SVG 取自 [Lobe Icons](https://github.com/lobehub/lobe-icons) 的 `@lobehub/icons-static-svg@1.107.0`。文件按 ALEMBIC 的供应商标识存放，例如 Claude 使用 `anthropic.svg`、Gemini 使用 `google.svg`，SiliconCloud 使用 `siliconflow.svg`。 [来源与 MIT 许可证](../frontend/public/provider-icons-license.txt)
+- Vite 将 SVG 一并打包，组件以 CSS 遮罩绘制轮廓，按供应商品牌色与当前主题调整前景和底色。运行时直接使用本地构建资源，无需访问 CDN。
+- 增加供应商时，在 `providers.ts` 中维护模板和品牌色，并以相同标识放入 SVG。图标变更不会决定 API 协议。协议仍由 `api_mode` 和供应商默认值决定，设置中的协议名称始终单行显示。
+
 ### Responses 适配
 
 `agents/responses_messages.py` 把 LangChain 消息映射到 Responses 的 item：

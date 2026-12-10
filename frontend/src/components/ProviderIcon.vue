@@ -1,6 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { providerOf } from '../lib/providers'
+import customIcon from '../assets/provider-icons/custom.svg'
+
+const marks = import.meta.glob<string>('../assets/provider-icons/*.svg', {
+  eager: true,
+  import: 'default',
+  query: '?url',
+})
 
 const props = withDefaults(
   defineProps<{ provider: string; size?: number }>(),
@@ -8,39 +15,44 @@ const props = withDefaults(
 )
 
 const template = computed(() => providerOf(props.provider))
-const iconSize = computed(() => Math.round(props.size * 0.56))
+const mark = computed(() => marks[`../assets/provider-icons/${template.value.id}.svg`] ?? customIcon)
+const iconStyle = computed(() => ({
+  '--provider-icon-size': `${props.size}px`,
+  '--provider-brand-color': template.value.color,
+  '--provider-mark': `url("${mark.value}")`,
+}))
 </script>
 
 <template>
   <span
     class="provider-icon"
-    :style="{
-      width: `${props.size}px`,
-      height: `${props.size}px`,
-      color: template.color,
-      background: template.background,
-    }"
+    :style="iconStyle"
+    role="img"
+    :aria-label="template.name"
     :title="template.name"
   >
-    <svg
-      :width="iconSize"
-      :height="iconSize"
-      viewBox="0 0 24 24"
-      role="img"
-      :aria-label="template.name"
-    >
-      <path
-        v-for="(path, index) in template.iconPaths"
-        :key="index"
-        :d="path"
-        :fill="template.stroke ? 'none' : 'currentColor'"
-        :stroke="template.stroke ? 'currentColor' : 'none'"
-        :stroke-width="template.stroke ? 1.8 : 0"
-        fill-rule="evenodd"
-        clip-rule="evenodd"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-      />
-    </svg>
+    <span class="provider-mark" aria-hidden="true"></span>
   </span>
 </template>
+
+<style scoped>
+.provider-icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: var(--provider-icon-size);
+  height: var(--provider-icon-size);
+  border-radius: 6px;
+  color: var(--provider-brand-color);
+  background: color-mix(in srgb, var(--card), currentColor 10%);
+}
+:global(html[data-theme='dark'] .provider-icon) {
+  color: color-mix(in srgb, var(--provider-brand-color), var(--ink) 55%);
+}
+.provider-mark {
+  width: 62%;
+  height: 62%;
+  background: currentColor;
+  mask: var(--provider-mark) center / contain no-repeat;
+}
+</style>

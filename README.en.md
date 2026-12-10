@@ -1,130 +1,88 @@
 # ALEMBIC
 
-[简体中文](README.md)
+[简体中文](README.md) · [User guide (Chinese)](docs/README_DETAILS.md) · [Desktop packaging (Chinese)](docs/packaging.md)
 
-ALEMBIC is a local agent workspace for working with files and code on your own machine. It brings model configuration, tools, approvals, workspaces, and persistent conversations together in a browser interface.
+ALEMBIC is a local-first agent workspace for working with files and code on your own machine. Bring your own model, manage workspaces, conversations, tools, and approvals in one interface, and review the agent's output and file changes as it works.
 
-The backend is built with Python, FastAPI, and LangChain; the frontend uses Vue, Vite, and TypeScript. They communicate through a local API and SSE. Application data is stored in the current user's data directory by default.
+![ALEMBIC workspace with a syntax-highlighted code block in a conversation](docs/screenshots/workspace.png)
 
 ## Features
 
-- Configure multiple providers and models, including per-model context, output, and reasoning settings; use OpenAI Chat Completions, Anthropic Messages, or OpenAI Responses per provider.
-- Generate images from text, edit them with workspace reference files, and mark regions in the preview to request further edits.
-- Use native model tool calling for file operations, search, Git, commands, and background processes.
-- Delegate self-contained multi-step work to subagents with their own context and tool surface, including background completion and follow-up messages.
-- Manage custom prompts and role cards under Settings → Custom, including role avatars, key-value profile fields, and descriptions; the selected prompt replaces the identity and rules sections.
-- Chat in role mode with role-specific conversations, avatars, one bubble per dialogue line, and action pills, while keeping the composer minimal.
-- Work with documents, images, web content, and conversation attachments.
-- Persist conversations, compact context, track tasks, stream output, and receive background-task updates.
-- Review tool approvals with plan, build, edit, and yolo modes, permission rules, a tool capability matrix, command policies, and credential-path protections.
-- Extend the workspace with tool plugins, MCP servers, and Agent Skills.
-- Use the browser workspace, command-line entry point, or the Windows desktop installer.
+- **Models and providers** — Use OpenAI Chat Completions, OpenAI Responses, or Anthropic Messages. Configure context, output limits, and reasoning per model. Image generation supports reference images and region annotations for edits.
+- **Workspaces and tools** — Work with files, Git, web content, images, and attachments. Review live command output, background tasks, to-dos, and file diffs.
+- **Conversations and subagents** — Keep persistent conversations, compact context, branch from a reply, and delegate independent tasks. Subagents can run in the foreground or notify you when background work finishes.
+- **Approvals and permissions** — Match rules by tool and by command, path, or domain. Choose Plan, Build, Edit, or YOLO mode and review actions that require approval.
+- **Extensions and customization** — Manage tool plugins, MCP servers, Agent Skills, custom prompts, and separate role conversations.
+- **Ways to run** — Use the browser workspace, CLI, or Windows desktop installer.
 
-## Quick Start
+## Screenshots
 
-### Requirements
+| Provider settings | Extension settings in dark mode |
+| --- | --- |
+| ![Model provider list in Settings](docs/screenshots/providers.png) | ![Tools, MCP, and Skills settings in dark mode](docs/screenshots/extensions-dark.png) |
 
-- Python 3.11+
-- [uv](https://docs.astral.sh/uv/)
-- Node.js and npm
-- Windows 10 1809+ x64
+## Quick start
 
-### Install and Run
+These commands use Windows PowerShell. You need Python 3.11+, [uv](https://docs.astral.sh/uv/), and npm. The current frontend dependencies require Node.js 20.19–20.x or 22.12+. The desktop app and native command sandbox require Windows 10 1809+ x64.
+
+### Browser workspace
+
+From the repository root:
 
 ```powershell
 uv sync
-cd frontend
-npm install
-cd ..
-
-# Start the backend and frontend, then open the browser
 .\scripts\dev.ps1
 ```
 
-The default address is `http://127.0.0.1:5173`.
+The script starts the local backend and frontend and installs missing frontend dependencies. The default browser address is [127.0.0.1:5173](http://127.0.0.1:5173).
 
-To run the services separately:
+Add a model in the setup wizard or Settings → Providers, choose a workspace directory, and start a conversation. See the [user guide](docs/README_DETAILS.md) for starting the services separately, backing up your data, and configuring preferences.
 
-```powershell
-# Terminal 1
-.\.venv\Scripts\python.exe -m web
+You can optionally download and verify bundled Python, Node.js, and pnpm with `provision_runtimes.py`. Command tools prefer the bundled runtimes when available. [Portable runtimes](docs/runtimes.md)
 
-# Terminal 2
-cd frontend
-npm run dev
-```
+### Windows desktop
 
-Commands run under a restricted token: writes are limited to the workspace and the task temp directory, with no extra sandbox setup.
-
-### Desktop Installer
+To build the NSIS installer from source, run these commands from the repository root:
 
 ```powershell
-# One-time build dependencies
 uv sync
-cd frontend;  npm install; cd ..
-cd desktop;   npm install; cd ..
-
-# Build the NSIS installer
+npm --prefix frontend install
+npm --prefix desktop install
 powershell -ExecutionPolicy Bypass -File packaging\build-release.ps1
-
-# Developer build (the artifact/exe names get a 开发版 suffix; the UI stays unlabeled)
-powershell -ExecutionPolicy Bypass -File packaging\build-release.ps1 -Dev
 ```
 
-The artifact is `build\release\out\ALEMBIC-Setup-<version>-x64.exe`. The installer is
-native NSIS and runs the standard Modern UI2 wizard: the target directory is chosen on
-the directory page, followed by one options page for the two shortcuts. The bundled
-runtimes are always installed. Both the installer and
-the app default to administrator elevation. See
-[Desktop packaging and release](docs/packaging.md) for versioning, the install flow,
-developer naming, extension points, and code signing.
+The installer is written to `build/release/out/`. Pass `-Dev` for a development build. The installer and app request administrator elevation by default. [Packaging, installation, and release guide](docs/packaging.md)
 
-### Command Line
+### Command line
+
+Set `DEEPSEEK_API_KEY` and `MODEL_NAME`, then run from the repository root:
 
 ```powershell
 .\.venv\Scripts\python.exe main.py "Inspect the current workspace"
 ```
 
-The CLI requires `DEEPSEEK_API_KEY` and `MODEL_NAME`. Configure browser providers in the setup wizard or settings.
+## Data and security
 
-## Workflow
+- Configuration and conversations use the current user's data directory by default. On Windows this is `%APPDATA%\Alembic`, on macOS it is `~/Library/Application Support/Alembic`, and on Linux it is `$XDG_DATA_HOME/Alembic` with a fallback to `~/.local/share/Alembic`. Set `ALEMBIC_HOME` to override it.
+- The API listens on loopback by default. Before exposing it to a network, configure an access token, restrict the bind address and CORS origins, and use protected transport.
+- On Windows, the command sandbox limits writes to the workspace and task temp directory. Reads and network access follow host permissions. Command execution is denied if the sandbox is unavailable.
+- Native plugins and MCP servers are trusted extensions. Review their sources and protect API keys, extension credentials, and conversation data.
 
-1. Select or add a workspace.
-2. Configure a model and enable the tools you need.
-3. Describe the task in a conversation. The active policy may ask for approval before file changes or commands.
-4. Review work steps, live command output, and file diffs.
-
-## Security
-
-- The API listens on the loopback interface by default. Before exposing it to a network, configure an access token, restrict the bind address and CORS origins, and use protected transport.
-- Never commit API keys, MCP credentials, or other secrets. Treat application configuration and conversation files as sensitive data.
-- Tool calls are governed by approval, tool enablement, and command policy. Native plugins and MCP servers are trusted extensions; install and enable only sources you have reviewed.
-- The Windows command sandbox uses a restricted token to limit writes to the workspace and the task temp directory. Reads and network access are not restricted; out-of-bound writes are denied. Command execution fails closed when the sandbox is unavailable.
-- Model output, web content, plugin descriptions, and MCP results are untrusted data. They do not grant authorization or replace security review.
-
-## Development
+## Development and documentation
 
 ```powershell
-# Backend tests
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p "*_test.py"
-
-# Frontend type check and production build
-cd frontend
-npm run build
+npm --prefix frontend run build
 ```
 
-See the [extension guide](docs/extensions.md), [subagents](docs/subagents.md), [model protocols and image generation](docs/models.md), [portable runtimes](docs/runtimes.md), repository conventions in [AGENTS.md](AGENTS.md), and the UI design system in [DESIGN.md](DESIGN.md).
-
-## Configuration and Data
-
-Default data directories:
-
-- Windows: `%APPDATA%\Alembic\`
-- macOS: `~/Library/Application Support/Alembic/`
-- Linux: `$XDG_DATA_HOME/Alembic/`, or `~/.local/share/Alembic/` when unset
-
-Set `ALEMBIC_HOME` to override the data root. It contains model and tool configuration, workspace settings, conversation history, task lists, and background-process logs.
+| Guide | Covers |
+| --- | --- |
+| [User guide](docs/README_DETAILS.md) | Workspaces, conversations, Markdown highlighting, permissions, configuration, and CLI |
+| [Models and image generation](docs/models.md) | Provider protocols, model types, image generation, and provider SVGs |
+| [Extensions](docs/extensions.md) · [Subagents](docs/subagents.md) | Setup, runtime behavior, and APIs |
+| [Packaging](docs/packaging.md) · [Portable runtimes](docs/runtimes.md) | Windows releases and runtime verification |
+| [Architecture](docs/HANDOVER.md) · [Repository conventions](AGENTS.md) · [Design system](DESIGN.md) | Development and maintenance |
 
 ## License
 
-This project is licensed under the [MIT License](LICENSE).
+The project is licensed under the [MIT License](LICENSE). Bundled [provider icons](frontend/public/provider-icons-license.txt) and [JetBrains Mono](frontend/public/jetbrains-mono-license.txt) carry their own license notices.

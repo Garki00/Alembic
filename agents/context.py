@@ -355,6 +355,15 @@ def _final_text(messages: Sequence[BaseMessage]) -> str:
     return ""
 
 
+def is_branch_reply(message: BaseMessage) -> bool:
+    """Return whether a message can end a branched conversation."""
+    return (
+        isinstance(message, AIMessage)
+        and not message.tool_calls
+        and bool(message_text(message).strip())
+    )
+
+
 # ---------------------------------------------------------------------------
 # 历史持久化
 # ---------------------------------------------------------------------------
@@ -569,8 +578,10 @@ class SessionStore:
             logger.warning("写入会话 %s 的工作区失败：%s", session_id, exc)
             return False
 
-    def duplicate(self, session_id: str, new_id: str, title: str) -> SessionMeta | None:
-        """Copy one session (messages, display history, workspace) into a new id."""
+    def duplicate(
+        self, session_id: str, new_id: str, title: str, *, through_message: int | None = None
+    ) -> SessionMeta | None:
+        """Copy a full session or branch at a reply in its display history."""
         source = self.path(session_id)
         if not source.exists():
             return None
@@ -579,6 +590,29 @@ class SessionStore:
         except (OSError, ValueError, TypeError) as exc:
             logger.warning("复制会话 %s 失败：%s", session_id, exc)
             return None
+        if through_message is not None:
+            visible = payload.get("display_messages")
+            if not isinstance(visible, list):
+                visible = payload.get("messages", [])
+            if not 1 <= through_message <= len(visible):
+                raise ValueError("分支回复不在对话历史中")
+            prefix = visible[:through_message]
+            messages = messages_from_dict(prefix)
+            if not is_branch_reply(messages[-1]):
+                raise ValueError("分支位置必须是一条代理回复")
+            if through_message < len(visible):
+                # 父会话当前摘要可能包含分支点后的内容，用可见原文恢复此前的模型上下文。
+                payload.update({
+                    "messages": prefix,
+                    "display_messages": prefix,
+                    "message_count": len(prefix),
+                    "turns": sum(isinstance(message, HumanMessage) for message in messages),
+                    "compactions": 0,
+                    "last_compaction_turn": 0,
+                    "compaction_log": [],
+                    "context_anchor": {},
+                    "usage": {},
+                })
         now = _now()
         payload.update({
             "session_id": new_id,

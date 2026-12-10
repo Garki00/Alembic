@@ -12,7 +12,8 @@ import SunIcon from './SunIcon.vue'
 import TurnSummary from './TurnSummary.vue'
 import WorkSteps from './WorkSteps.vue'
 
-const props = defineProps<{ turn: AssistantTurn }>()
+const props = defineProps<{ turn: AssistantTurn; canBranch?: boolean; branching?: boolean }>()
+const emit = defineEmits<{ branch: [] }>()
 const workspace = useWorkspaceStore()
 const inspector = useInspectorStore()
 
@@ -169,6 +170,22 @@ function openFileLink(event: MouseEvent): void {
           <svg viewBox="0 0 16 16" aria-hidden="true">
             <rect x="5.4" y="2.6" width="7.4" height="9" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.2" />
             <path d="M10.4 13.4H4.4c-.7 0-1.2-.5-1.2-1.2V5.6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
+          </svg>
+        </button>
+        <button
+          v-if="canBranch && !turn.streaming && turn.branchThrough && turn.content.trim()"
+          type="button"
+          class="icon-action"
+          title="从此回复分支对话"
+          aria-label="从此回复分支对话"
+          :disabled="branching"
+          @click="emit('branch')"
+        >
+          <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2">
+            <circle cx="4.5" cy="3.5" r="1.4" />
+            <circle cx="4.5" cy="12.5" r="1.4" />
+            <circle cx="11.5" cy="4.5" r="1.4" />
+            <path d="M4.5 4.9v6.2m0-1.4h2.2a4.8 4.8 0 0 0 4.8-3.8" stroke-linecap="round" />
           </svg>
         </button>
         <span v-if="endTimeText" class="turn-time" :title="endTimeTitle">{{ endTimeText }}</span>

@@ -25,7 +25,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from agents.approval import (
     PERMISSION_MODES,
@@ -40,6 +40,7 @@ from agents.context import (
     SessionStore,
     context_budget,
     context_tokens,
+    is_branch_reply,
     message_text,
     reasoning_text,
 )
@@ -191,6 +192,10 @@ class SessionPatch(BaseModel):
     title: str | None = None
     pinned: bool | None = None
     archived: bool | None = None
+
+
+class SessionBranchPayload(BaseModel):
+    through_message: int | None = Field(default=None, ge=1, strict=True)
 
 
 class FolderPickPayload(BaseModel):
@@ -1441,7 +1446,7 @@ def create_app(
         return {"session": _session_summary(sessions, meta)}
 
     @app.post("/api/sessions/{session_id}/branch")
-    def branch_session(session_id: str):
+    def branch_session(session_id: str, payload: SessionBranchPayload | None = None):
         _messages, meta = sessions.load(session_id)
         base = _session_title(sessions, session_id, meta).strip() or "新对话"
         pattern = re.compile(rf"^{re.escape(base)}\((\d+)\)$")
@@ -1454,7 +1459,13 @@ def create_app(
                 used = max(used, int(match.group(1)))
         title = f"{base}({used + 1})"
         new_id = f"{_new_session_id()}-{uuid.uuid4().hex[:4]}"
-        created = sessions.duplicate(session_id, new_id, title)
+        try:
+            created = sessions.duplicate(
+                session_id, new_id, title,
+                through_message=payload.through_message if payload else None,
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
         if created is None:
             raise HTTPException(404, "对话不存在或无法复制")
         return {"session": _session_summary(sessions, created)}
@@ -1781,6 +1792,11 @@ def create_app(
                             events.put(("cancelled", data))
                         elif kind == "done":
                             stats = session.stats()
+                            branch_through = (
+                                len(session.display_messages)
+                                if data.new_messages and is_branch_reply(data.new_messages[-1])
+                                else None
+                            )
                             events.put(
                                 (
                                     "done",
@@ -1792,6 +1808,7 @@ def create_app(
                                         "max_tokens": stats["max_tokens"],
                                         "context_window": stats["context_window"],
                                         "messages": len(session.messages),
+                                        "branch_through": branch_through,
                                         "turns": session.meta.turns,
                                         # 本轮 + 会话累计用量，含提供方的缓存读/写桶
                                         "usage": data.usage_dict(),

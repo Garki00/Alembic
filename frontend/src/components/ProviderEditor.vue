@@ -352,7 +352,12 @@ defineExpose({ validate, payload })
       </label>
       <label v-if="showApiMode" class="field">
         <span>API 模式</span>
-        <select class="general-select" :value="form.api_mode" @change="chooseApiMode">
+        <select
+          class="general-select provider-api-mode"
+          :value="form.api_mode"
+          :title="apiModeOptions.find(option => option.value === form.api_mode)?.label"
+          @change="chooseApiMode"
+        >
           <option v-for="option in apiModeOptions" :key="option.value" :value="option.value">
             {{ option.label }}
           </option>
@@ -487,6 +492,15 @@ defineExpose({ validate, payload })
 </template>
 
 <style scoped>
+.provider-api-mode {
+  width: 100%;
+  /* 自定义下拉框会按文本换行增高，协议名称始终按单行显示。 */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.provider-api-mode option { white-space: nowrap; }
+
 .provider-connection input[readonly] {
   background: var(--paper-deep);
   color: var(--muted);

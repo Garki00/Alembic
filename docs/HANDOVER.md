@@ -149,7 +149,7 @@ frontend/
       types.ts           后端 snake_case 数据结构类型
     components/          侧边栏（AppSidebar / WorkspaceGroup / SessionRow）、对话流、审批卡、问答卡、任务清单、工作步骤、代码工作视图、后台任务面板、通用设置、工具网格/列表、输入区、设置、初始化向导、供应商编辑器/图标/选择器、GlobalTooltip、FloatingMenu、ConfirmDialog、PanelToggle、Toast
     lib/
-      markdown.ts        轻量 Markdown 渲染（从旧 app.js 迁移，无第三方依赖）
+      markdown.ts        Markdown 渲染、DOMPurify 清洗与 Highlight.js 语法高亮
       providers.ts       ★ 供应商模板唯一事实来源：名称 / Base URL / 图标
       preferences.ts     工作步骤展示与收起时机的选项（通用设置 + 初始化向导共用）
       time.ts            对话列表的相对时间（刚刚 / 分钟 / 小时 / 天）
@@ -364,7 +364,9 @@ App.vue onMounted
   失败或没有摘要模型时回退 `title_from_text` 的首条内容前 40 字；标题随会话落盘，
   `_session_title` 优先读 meta.title。对话列表的置顶 / 重命名 / 归档 / 分支通过
   `PATCH /api/sessions/{id}` 与 `POST /api/sessions/{id}/branch` 持久化；分支标题
-  取 `原标题(n)`。
+  取 `原标题(n)`。回复下方的分支按钮通过同一接口提交 `through_message`（可见历史中从 1
+  开始计数的回复位置）。从中间分支时，使用该位置之前及该条回复的可见原文恢复模型上下文，
+  避免沿用含有后续消息的摘要。对话列表中的分支继续复制整段对话。
 - 左栏工具栏固定三个图标按钮（视图选项 / 搜索 / 添加工作区）；视图状态在
   `stores/ui.ts`（`sessionGrouping` / `sessionSort` / `manualOrder` / `searchOpen`）。
   `manualOrder` 只存在内存，切回最近更新即清空；拖动在列表内显示插入线。

@@ -185,10 +185,10 @@ export const useWorkspaceStore = defineStore('workspace', {
       return data.session
     },
 
-    async branchSession(sessionId: string): Promise<SessionSummary> {
+    async branchSession(sessionId: string, throughMessage?: number): Promise<SessionSummary> {
       const data = await api<{ session: SessionSummary }>(
         `/api/sessions/${encodeURIComponent(sessionId)}/branch`,
-        { method: 'POST' },
+        { method: 'POST', body: throughMessage === undefined ? undefined : { through_message: throughMessage } },
       )
       this.sessions = [data.session, ...this.sessions]
       return data.session

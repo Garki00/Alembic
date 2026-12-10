@@ -112,6 +112,8 @@ export interface AssistantTurn {
   kind: 'assistant'
   id: string
   content: string
+  /** One-based position of the persisted reply in the visible transcript. */
+  branchThrough?: number
   workEvents: WorkEvent[]
   toolCalls: ToolCallView[]
   toolResults: ToolResultView[]

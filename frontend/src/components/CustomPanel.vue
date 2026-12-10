@@ -166,74 +166,78 @@ onMounted(() => { void load() })
 </script>
 
 <template>
-  <section class="tab-panel custom-panel" id="tab-custom" :aria-busy="loading">
-    <div class="custom-head">
-      <div class="custom-tabs" role="tablist" aria-label="自定义类型">
-        <button
-          v-for="item in TABS"
-          :key="item.id"
-          type="button"
-          role="tab"
-          :aria-selected="tab === item.id"
-          :class="{ active: tab === item.id }"
-          @click="tab = item.id"
-        >
-          {{ item.label }}
-        </button>
+  <section id="tab-custom" class="settings-page" aria-label="自定义" :aria-busy="loading">
+    <header class="settings-page-header">
+      <div class="settings-page-heading"><h3>提示词与角色</h3></div>
+      <div class="settings-page-toolbar">
+        <div class="custom-tabs" role="group" aria-label="自定义类型">
+          <button
+            v-for="item in TABS"
+            :key="item.id"
+            type="button"
+            :aria-pressed="tab === item.id"
+            @click="tab = item.id"
+          >{{ item.label }}</button>
+        </div>
+        <div class="settings-page-actions">
+          <button
+            type="button"
+            class="btn-primary settings-page-action"
+            :disabled="loading"
+            @click="tab === 'prompts' ? startCreate() : startRoleCreate()"
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
+            {{ tab === 'prompts' ? '添加提示词' : '添加角色' }}
+          </button>
+          <div class="view-switch" :class="{ list: view === 'list' }" role="group" aria-label="视图">
+            <button type="button" class="view-switch-btn" :class="{ active: view === 'grid' }" :aria-pressed="view === 'grid'" aria-label="网格视图" title="网格视图" @click="view = 'grid'">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h5v5H2zm7 0h5v5H9zM2 9h5v5H2zm7 0h5v5H9z" fill="currentColor" /></svg>
+            </button>
+            <button type="button" class="view-switch-btn" :class="{ active: view === 'list' }" :aria-pressed="view === 'list'" aria-label="列表视图" title="列表视图" @click="view = 'list'">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3h2v2H2zm4 0h8v2H6zM2 7h2v2H2zm4 0h8v2H6zM2 11h2v2H2zm4 0h8v2H6z" fill="currentColor" /></svg>
+            </button>
+          </div>
+        </div>
       </div>
-      <div class="view-switch" :class="{ list: view === 'list' }" role="group" aria-label="视图">
-        <button type="button" class="view-switch-btn" :class="{ active: view === 'grid' }" :aria-pressed="view === 'grid'" aria-label="网格视图" @click="view = 'grid'">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h5v5H2zm7 0h5v5H9zM2 9h5v5H2zm7 0h5v5H9z" fill="currentColor" /></svg>
-        </button>
-        <button type="button" class="view-switch-btn" :class="{ active: view === 'list' }" :aria-pressed="view === 'list'" aria-label="列表视图" @click="view = 'list'">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3h2v2H2zm4 0h8v2H6zM2 7h2v2H2zm4 0h8v2H6zM2 11h2v2H2zm4 0h8v2H6z" fill="currentColor" /></svg>
-        </button>
-      </div>
-    </div>
+    </header>
 
-    <template v-if="tab === 'prompts'">
-      <div class="prompt-toolbar">
-        <button type="button" class="custom-action" :disabled="loading" @click="startCreate">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
-          <span>添加提示词</span>
-        </button>
-      </div>
-      <p v-if="loadError" class="custom-error" role="alert">
-        {{ loadError }}
-        <button type="button" class="link-btn" :disabled="loading" @click="load">重试</button>
-      </p>
-      <div v-else class="prompt-list" :class="view">
-        <PromptCard :prompt="null" :selected="selected === ''" @select="choose('')" />
-        <PromptCard
-          v-for="prompt in prompts"
-          :key="prompt.id"
-          :prompt="prompt"
-          :selected="selected === prompt.id"
-          @select="choose(prompt.id)"
-          @view="openView(prompt)"
-          @remove="deleteTarget = prompt"
-        />
-      </div>
-    </template>
-    <template v-else>
-      <div class="prompt-toolbar">
-        <button type="button" class="custom-action" :disabled="loading" @click="startRoleCreate">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
-          <span>添加角色</span>
-        </button>
-      </div>
-      <p v-if="roles.error" class="custom-error" role="alert">{{ roles.error }}</p>
-      <div v-else class="prompt-list" :class="view">
-        <RoleCard
-          v-for="role in roles.roles"
-          :key="role.id"
-          :role="role"
-          @view="openRoleView(role)"
-          @remove="roleDeleteTarget = role"
-        />
-      </div>
-      <p v-if="!roles.roles.length" class="custom-empty">还没有角色</p>
-    </template>
+    <div class="settings-page-body">
+      <section v-if="tab === 'prompts'" aria-label="提示词">
+        <p v-if="loadError" class="custom-error" role="alert">
+          {{ loadError }}
+          <button type="button" class="link-btn" :disabled="loading" @click="load">重试</button>
+        </p>
+        <div v-else class="prompt-list" :class="view">
+          <PromptCard :prompt="null" :selected="selected === ''" @select="choose('')" />
+          <PromptCard
+            v-for="prompt in prompts"
+            :key="prompt.id"
+            :prompt="prompt"
+            :selected="selected === prompt.id"
+            @select="choose(prompt.id)"
+            @view="openView(prompt)"
+            @remove="deleteTarget = prompt"
+          />
+        </div>
+      </section>
+      <section v-else aria-label="角色">
+        <p v-if="roles.error" class="custom-error" role="alert">{{ roles.error }}</p>
+        <p v-else-if="loading && !roles.roles.length" class="muted" role="status">正在读取角色…</p>
+        <div v-else-if="!roles.roles.length" class="settings-page-empty">
+          <h4>还没有角色</h4>
+          <p class="muted">添加角色后，可以在角色模式中与其对话。</p>
+        </div>
+        <div v-else class="prompt-list" :class="view">
+          <RoleCard
+            v-for="role in roles.roles"
+            :key="role.id"
+            :role="role"
+            @view="openRoleView(role)"
+            @remove="roleDeleteTarget = role"
+          />
+        </div>
+      </section>
+    </div>
 
     <PromptSheet
       v-if="sheetOpen"
@@ -276,46 +280,41 @@ onMounted(() => { void load() })
 </template>
 
 <style scoped>
-.custom-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
+.custom-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--paper-deep);
 }
-.custom-tabs { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .custom-tabs button {
   border: 1px solid transparent;
-  border-radius: 5px;
-  padding: 6px 12px;
+  border-radius: 4px;
+  padding: 4px 12px;
   background: transparent;
   color: var(--muted);
   font-size: 12px;
 }
-.custom-tabs button.active { color: var(--emerald); background: var(--paper-deep); border-color: var(--border); }
-.prompt-toolbar { display: flex; align-items: center; margin: 12px 0 2px; }
-.custom-action {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 9px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
+.custom-tabs button:hover { color: var(--ink); }
+.custom-tabs button[aria-pressed='true'] {
+  border-color: var(--border);
   background: var(--card);
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 1.6;
+  color: var(--ink);
+  font-weight: 600;
 }
-.custom-action svg { width: 13px; height: 13px; flex: none; }
-.custom-action:hover:not(:disabled) { border-color: var(--accent-border); color: var(--emerald); background: var(--surface-tint); }
-.custom-action:disabled { opacity: 0.5; cursor: default; }
-.prompt-list { display: grid; gap: 12px; margin-top: 12px; }
-.prompt-list.grid { grid-template-columns: repeat(auto-fill, minmax(240px, 280px)); align-items: start; }
+.prompt-list { display: grid; gap: 12px; }
+.prompt-list.grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 280px)); align-items: start; }
 .prompt-list.list { grid-template-columns: minmax(0, 1fr); }
-.custom-error { margin: 12px 0 0; color: var(--danger); font-size: 11px; overflow-wrap: anywhere; }
-.custom-empty {
-  margin: 48px 0 0;
-  text-align: center;
-  color: var(--soft);
-  font-size: 12px;
+.custom-error {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--danger-border);
+  border-radius: 6px;
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-size: 11px;
+  overflow-wrap: anywhere;
 }
 </style>

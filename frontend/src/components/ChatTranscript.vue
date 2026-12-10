@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { nextTick, onMounted, ref, watch } from 'vue'
+import { errorMessage } from '../api/client'
 import AssistantMessage from './AssistantMessage.vue'
 import CompactionNotice from './CompactionNotice.vue'
 import RoleMessage from './RoleMessage.vue'
@@ -8,11 +9,33 @@ import WelcomePanel from './WelcomePanel.vue'
 import { useChatStore } from '../stores/chat'
 import { useRolesStore } from '../stores/roles'
 import { useUiStore } from '../stores/ui'
+import { useWorkspaceStore } from '../stores/workspace'
 
 const chat = useChatStore()
 const roles = useRolesStore()
 const ui = useUiStore()
+const workspace = useWorkspaceStore()
 const scroller = ref<HTMLElement | null>(null)
+const branching = ref(false)
+
+async function branchFrom(throughMessage?: number): Promise<void> {
+  const sessionId = chat.sessionId
+  if (!sessionId || throughMessage === undefined || branching.value) return
+  branching.value = true
+  try {
+    const created = await workspace.branchSession(sessionId, throughMessage)
+    if (chat.sessionId !== sessionId || ui.roleMode) return
+    if (created.workspace_id) {
+      workspace.activeWorkspaceId = created.workspace_id
+      ui.expanded[created.workspace_id] = true
+    }
+    await chat.openSession(created.id)
+  } catch (error) {
+    ui.showToast(errorMessage(error), true)
+  } finally {
+    branching.value = false
+  }
+}
 
 function scrollToBottom(force = false): void {
   const element = scroller.value
@@ -54,7 +77,13 @@ onMounted(() => { void nextTick(() => scrollToBottom(true)) })
         :turn="turn"
         :role="roles.roleById(ui.activeRoleId) || null"
       />
-      <AssistantMessage v-else-if="turn.kind === 'assistant'" :turn="turn" />
+      <AssistantMessage
+        v-else-if="turn.kind === 'assistant'"
+        :turn="turn"
+        :can-branch="Boolean(chat.sessionId)"
+        :branching="branching"
+        @branch="branchFrom(turn.branchThrough)"
+      />
       <CompactionNotice v-else-if="turn.kind === 'compaction'" :turn="turn" />
       <div v-else class="system-note">{{ turn.text }}</div>
     </template>

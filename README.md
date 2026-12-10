@@ -1,141 +1,88 @@
 # ALEMBIC
 
-[English](README.en.md)
+[English](README.en.md) · [使用手册](docs/README_DETAILS.md) · [桌面打包](docs/packaging.md)
 
-ALEMBIC 是一个本地智能体工作区。它把模型、工具、审批、工作区和会话集中在一个浏览器界面中，适合在本机文件和代码上进行可审阅、可持续的工作流。
+ALEMBIC 是一个本地优先的智能体工作区。你可以用自己配置的模型与本机文件和代码协作，在同一界面中管理工作区、对话、工具与审批，并检查每一步的输出和文件变更。
 
-后端使用 Python、FastAPI 和 LangChain，前端使用 Vue、Vite 和 TypeScript。前后端通过本地 API 与 SSE 通信，应用数据默认保存在当前用户目录。
+![ALEMBIC 工作区与带语法高亮的对话代码块](docs/screenshots/workspace.png)
 
-## 特性
+## 功能
 
-- 支持多个供应商和模型，可分别配置上下文长度、最大输出与推理等级；可选 OpenAI Chat Completions、Anthropic Messages 或 OpenAI Responses 协议。
-- 支持生图模型：可按文字生成图片、用工作区内的参考图改图，并在图片预览中标记局部继续编辑。
-- 通过模型原生工具调用驱动文件读取、编辑、搜索、Git、命令和后台任务。
-- 子代理：把独立的多步任务交给带独立上下文与工具面的子代理，支持前台等待、后台完成通知与继续对话。
-- 自定义提示词与角色：在「设置 → 自定义」中管理提示词与角色卡，角色支持头像、信息键值与说明；选中的提示词替换系统提示词的身份与规则两段。
-- 角色模式：与工作区会话分离的角色对话，使用角色头像、逐行气泡与动作胶囊，只保留输入、发送和换行提示。
-- 支持文档、图片、网页内容和附件处理。
-- 会话持久化、上下文压缩、任务清单、流式输出和后台任务通知。
-- 工具审批、计划 / 构建 / 编辑 / 免审批四档权限模式、权限规则与工具能力矩阵、命令策略和凭据路径保护。
-- 支持工具插件、MCP 服务器与 Agent Skills。
-- 提供浏览器工作区、命令行入口和 Windows 桌面安装包。
+- **模型与供应商** — 支持 OpenAI Chat Completions、OpenAI Responses 与 Anthropic Messages。可按模型设置上下文长度、输出上限和推理等级。生图支持参考图和局部编辑标记。
+- **工作区与工具** — 处理文件、Git、网页、图片与附件。查看实时命令输出、后台任务、待办和文件 Diff。
+- **对话与子代理** — 持久化对话、压缩上下文，从指定回复建立分支，或把独立任务交给子代理。子代理可以前台等待，也可以后台完成后通知。
+- **审批与权限** — 按工具和命令、路径或域名配置规则。选择计划、构建、编辑或免审批模式，在对话中审阅需要确认的操作。
+- **扩展与自定义** — 管理工具插件、MCP 服务器、Agent Skills、自定义提示词和独立的角色对话。
+- **多种入口** — 提供浏览器工作区、CLI 和 Windows 桌面安装包。
+
+## 界面预览
+
+| 供应商设置 | 扩展设置（深色） |
+| --- | --- |
+| ![设置界面中的模型供应商列表](docs/screenshots/providers.png) | ![深色主题下的工具、MCP 与 Skill 管理页面](docs/screenshots/extensions-dark.png) |
 
 ## 快速开始
 
-### 环境
+以下命令适用于 Windows PowerShell。准备 Python 3.11+、[uv](https://docs.astral.sh/uv/) 和 npm。按当前前端依赖，Node.js 需为 20.19–20.x 或 22.12+。Windows 桌面版和原生命令沙盒要求 Windows 10 1809+ x64。
 
-- Python 3.11+
-- [uv](https://docs.astral.sh/uv/)
-- Node.js 与 npm
-- Windows 10 1809+ x64
+### 浏览器工作区
 
-### 安装与启动
+在仓库根目录运行：
 
 ```powershell
 uv sync
-cd frontend
-npm install
-cd ..
-
-# 可选：安装内置 Node.js / Python / pnpm 运行时，供命令工具优先使用
-# 不执行命令或只使用对话/文件工具时可跳过；未安装时命令使用宿主 PATH
-.\.venv\Scripts\python.exe scripts\provision_runtimes.py
-
-# 启动后端和前端，并打开浏览器
 .\scripts\dev.ps1
 ```
 
-`provision_runtimes.py` 是可选步骤：它下载并校验锁定的 Node.js、Python 和 pnpm，供 `run_command` 等命令工具优先使用；未执行时命令工具回退到宿主 `PATH`。桌面安装包构建会在 `packaging/build.ps1` 中自动执行该步骤，详见 [docs/runtimes.md](docs/runtimes.md)。
+脚本启动本地后端和前端，缺少前端依赖时会先安装。默认浏览器地址为 [127.0.0.1:5173](http://127.0.0.1:5173)。
 
-默认地址：`http://127.0.0.1:5173`。
+首次使用时，在向导或「设置 → 供应商」添加模型，选择工作区目录，再发起对话。需要查阅独立启动、数据备份或偏好配置时，见 [使用手册](docs/README_DETAILS.md)。
 
-也可以分别启动：
+可选的内置 Python、Node.js 和 pnpm 可通过 `provision_runtimes.py` 下载校验。命令工具会优先使用内置运行时。 [可移植运行时](docs/runtimes.md)
 
-```powershell
-# 终端 1
-.\.venv\Scripts\python.exe -m web
+### Windows 桌面版
 
-# 终端 2
-cd frontend
-npm run dev
-```
-
-命令默认在受限令牌下执行，只允许写入工作区和任务临时目录；不需要额外的沙盒初始化。
-
-### 桌面安装包
+如需从源码构建 NSIS 安装包，在仓库根目录执行：
 
 ```powershell
-# 一次性安装构建依赖
 uv sync
-cd frontend;  npm install; cd ..
-cd desktop;   npm install; cd ..
-
-# 构建 NSIS 安装包
+npm --prefix frontend install
+npm --prefix desktop install
 powershell -ExecutionPolicy Bypass -File packaging\build-release.ps1
-
-# 开发版（exe/安装包名称带“开发版”，页面不显示版本通道）
-powershell -ExecutionPolicy Bypass -File packaging\build-release.ps1 -Dev
 ```
 
-产物在 `build\release\out\ALEMBIC-Setup-<version>-x64.exe`。安装器是原生 NSIS，
-使用标准 Modern UI2 向导：安装位置在目录页修改，随后一页选项控制两个快捷方式；
-运行时始终安装。安装器和主程序都默认请求管理员权限。
-版本号、安装流程、开发版命名和代码签名说明见
-[桌面安装包与发布流程](docs/packaging.md)。
+安装包位于 `build/release/out/`。添加 `-Dev` 可构建开发版。安装器和主程序默认请求管理员权限。 [打包、安装与发布说明](docs/packaging.md)
 
 ### 命令行
+
+配置 `DEEPSEEK_API_KEY` 和 `MODEL_NAME` 后，在仓库根目录运行：
 
 ```powershell
 .\.venv\Scripts\python.exe main.py "检查当前工作区"
 ```
 
-命令行模型至少需要配置 `DEEPSEEK_API_KEY` 和 `MODEL_NAME`。浏览器端可在初始化向导或设置中配置供应商。
+## 数据与安全
 
-## 使用方式
+- 应用配置和对话默认存到当前用户的数据目录。Windows 使用 `%APPDATA%\Alembic`，macOS 使用 `~/Library/Application Support/Alembic`，Linux 使用 `$XDG_DATA_HOME/Alembic`（默认 `~/.local/share/Alembic`）。可用 `ALEMBIC_HOME` 覆盖。
+- API 默认监听本机回环地址。对外提供服务前，应配置访问令牌、限制监听地址和 CORS 来源，并使用受保护的传输层。
+- Windows 命令沙盒将写入限制在工作区和任务临时目录。读取与网络仍受宿主系统权限约束。没有可用沙盒时，命令执行会被拒绝。
+- 原生插件和 MCP 服务器属于受信扩展。请审查来源，并保护 API Key、扩展凭据和会话数据。
 
-1. 选择或添加一个工作区。
-2. 在设置中配置模型，并按需要启用工具。
-3. 在对话中描述目标；需要修改文件或执行命令时，应用会按当前策略请求审批。
-4. 通过工作步骤、实时输出和文件 Diff 检查结果。
-
-## 安全边界
-
-- API 默认只监听本机回环地址。对外提供服务前，必须配置访问令牌、限制监听地址和 CORS 来源，并使用受保护的传输层。
-- 不要把 API Key、MCP 凭据或其他秘密提交到 Git；应用配置和会话文件应按敏感数据保护。
-- 工具调用受审批、工具开关和命令策略共同约束。原生插件与 MCP 服务器属于受信任扩展，应只安装和启用已审查的来源。
-- Windows 命令沙盒用受限令牌把写入限制在工作区和任务临时目录，读取与网络不受限；越界写入会被拒绝。没有可用沙盒时，命令执行会失败关闭。
-- 模型输出、网页内容、插件描述和 MCP 返回值都属于不可信数据，不能替代用户授权或安全审查。
-
-## 开发
+## 开发与文档
 
 ```powershell
-# 后端测试
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p "*_test.py"
-
-# 前端类型检查与生产构建
-cd frontend
-npm run build
+npm --prefix frontend run build
 ```
 
-扩展开发、子代理、可移植运行时、仓库约定和界面规范见：
-
-- [扩展指南](docs/extensions.md)
-- [子代理](docs/subagents.md)
-- [模型协议与生图](docs/models.md)
-- [内置运行时](docs/runtimes.md)
-- [仓库约定](AGENTS.md)
-- [界面设计系统](DESIGN.md)
-
-## 配置与数据
-
-默认数据目录：
-
-- Windows：`%APPDATA%\Alembic\`
-- macOS：`~/Library/Application Support/Alembic/`
-- Linux：`$XDG_DATA_HOME/Alembic/`，未设置时为 `~/.local/share/Alembic/`
-
-可使用 `ALEMBIC_HOME` 覆盖数据根目录。主要内容包括模型与工具配置、工作区列表、会话历史、任务清单和后台进程日志。
+| 文档 | 内容 |
+| --- | --- |
+| [使用手册](docs/README_DETAILS.md) | 工作区、对话、Markdown 高亮、权限、配置与 CLI |
+| [模型与生图](docs/models.md) | API 协议、模型类型、生图、供应商品牌 SVG |
+| [扩展](docs/extensions.md) · [子代理](docs/subagents.md) | 安装、运行语义和接口 |
+| [打包](docs/packaging.md) · [可移植运行时](docs/runtimes.md) | Windows 发布与运行时校验 |
+| [架构交接](docs/HANDOVER.md) · [仓库约定](AGENTS.md) · [设计系统](DESIGN.md) | 开发和维护 |
 
 ## 许可证
 
-本项目使用 [MIT License](LICENSE)。
+项目使用 [MIT License](LICENSE)。随应用分发的 [供应商图标](frontend/public/provider-icons-license.txt) 和 [JetBrains Mono](frontend/public/jetbrains-mono-license.txt) 附有各自的许可证。

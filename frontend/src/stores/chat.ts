@@ -354,6 +354,7 @@ export function mapHistory(
           addThought(assistant, message.content)
         } else {
           assistant.content = message.content
+          assistant.branchThrough = message.content.trim() ? index + 1 : undefined
         }
       }
       for (const call of message.tool_calls || []) {
@@ -496,14 +497,17 @@ export const useChatStore = defineStore('chat', {
     statusOf(state) {
       return (sessionId: string): SessionStatus | null => state.sessionStatus[sessionId] ?? null
     },
-    /** Occupancy denominator: the model window, falling back to the compaction trigger. */
+    /** Occupancy denominator for the model selected for the next turn. */
     contextCapacity(state): number {
+      // 旧轮次的 SSE 或历史响应可能晚到，显示上限优先取当前已激活模型。
+      const activeWindow = useWorkspaceStore().activeModel?.context_length ?? 0
+      if (activeWindow > 0) return activeWindow
       return state.contextWindow > 0 ? state.contextWindow : state.contextMax
     },
-    contextPercent(state): number {
-      const capacity = state.contextWindow > 0 ? state.contextWindow : state.contextMax
+    contextPercent(): number {
+      const capacity = this.contextCapacity
       if (!capacity || capacity <= 0) return 0
-      return Math.max(0, Math.min(100, Math.round((state.contextTokens / capacity) * 100)))
+      return Math.max(0, Math.min(100, Math.round((this.contextTokens / capacity) * 100)))
     },
     pendingApproval(state): ChatApproval | null {
       for (let index = state.messages.length - 1; index >= 0; index -= 1) {
@@ -1383,6 +1387,7 @@ export const useChatStore = defineStore('chat', {
               case 'done': {
                 const done = data as unknown as ChatDoneEvent
                 if (done.text !== undefined && !assistant.stopped) finalText = done.text
+                assistant.branchThrough = done.branch_through ?? undefined
                 if (done.session_id && !this.sessionId) this.sessionId = done.session_id
                 const live = liveState()
                 if (isActive()) {

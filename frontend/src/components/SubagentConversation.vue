@@ -162,6 +162,7 @@ async function load(): Promise<void> {
       `/api/subagents/${encodeURIComponent(props.agentId)}`,
     )
     detail.value = data
+    // 详情接口在任务运行中也包含主代理指令，统一从快照渲染这条消息。
     const messages = data.subagent.messages || []
     const signature = signatureOf(messages)
     if (signature !== messageSignature) {
@@ -228,12 +229,7 @@ onBeforeUnmount(() => {
         <CompactionNotice v-else-if="turn.kind === 'compaction'" :turn="turn" />
         <div v-else class="system-note">{{ turn.text }}</div>
       </template>
-      <UserMessage
-        v-if="liveTurn && subagents.livePrompt[agentId]"
-        :content="subagents.livePrompt[agentId]"
-        :created-at="liveTurn.startedAt"
-      />
-      <AssistantMessage v-if="liveTurn" :turn="liveTurn" />
+      <AssistantMessage v-if="running && liveTurn" :turn="liveTurn" />
       <p v-if="!turns.length && !liveTurn" class="subagent-empty">
         {{ loading ? '读取中…' : '暂无对话。' }}
       </p>

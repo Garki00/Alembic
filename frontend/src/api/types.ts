@@ -466,6 +466,7 @@ export interface TodosData {
 export interface ChatDoneEvent {
   session_id: string
   text: string
+  branch_through?: number | null
   tokens?: number
   token_source?: 'provider' | 'local' | string
   max_tokens?: number

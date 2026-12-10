@@ -10,8 +10,9 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
-from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, SystemMessage, ToolMessage
 
+from agents.context import SessionMeta
 from web.server import create_app
 
 
@@ -576,8 +577,52 @@ class WebWorkspaceTest(unittest.TestCase):
         self.assertEqual(done["session_usage"]["cache_read_tokens"], 900)
         self.assertEqual(done["session_usage"]["requests"], 1)
         self.assertGreater(done["context_window"], 0)
+        self.assertEqual(done["branch_through"], len(history["messages"]))
         self.assertEqual(history["usage"]["cache_read_tokens"], 900)
         self.assertEqual(history["context_window"], done["context_window"])
+
+    def test_branch_at_reply_rebuilds_context_from_visible_prefix(self):
+        store = self.app.state.sessions
+        visible = [
+            HumanMessage("第一问"),
+            AIMessage("", tool_calls=[{"id": "call-1", "name": "read_file", "args": {}}]),
+            ToolMessage("工具结果", tool_call_id="call-1"),
+            AIMessage("第一答"),
+            HumanMessage("后续问题"),
+            AIMessage("后续回答"),
+        ]
+        meta = SessionMeta(
+            "original", title="测试", workspace_id="workspace", turns=2,
+            compactions=1, last_compaction_turn=1,
+            compaction_log=[{"after_message": 5, "summary": "后续压缩"}],
+        )
+        store.save("original", [SystemMessage("包含后续信息的摘要"), *visible[4:]], meta, visible)
+
+        response = self.client.post("/api/sessions/original/branch", json={"through_message": 4})
+        self.assertEqual(response.status_code, 200, response.text)
+        branch_id = response.json()["session"]["id"]
+        messages, branch = store.load(branch_id)
+        self.assertEqual(messages, visible[:4])
+        self.assertEqual(store.load_display(branch_id), visible[:4])
+        self.assertEqual(branch.workspace_id, "workspace")
+        self.assertEqual(branch.turns, 1)
+        self.assertEqual(branch.compactions, 0)
+        self.assertEqual(branch.compaction_log, [])
+        self.assertEqual(store.load_display("original"), visible)
+
+    def test_branch_rejects_invalid_reply_and_keeps_full_copy_compatible(self):
+        store = self.app.state.sessions
+        messages = [HumanMessage("问题"), AIMessage("回答")]
+        store.save("original", messages, SessionMeta("original", turns=1))
+
+        for cutoff in (0, 1, 3, 1.5, True):
+            with self.subTest(cutoff=cutoff):
+                response = self.client.post("/api/sessions/original/branch", json={"through_message": cutoff})
+                self.assertEqual(response.status_code, 422, response.text)
+        self.assertEqual(len(store.list_sessions()), 1)
+        response = self.client.post("/api/sessions/original/branch")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(store.load_display(response.json()["session"]["id"]), messages)
 
     def test_chat_stream_finishes_before_a_slow_title_request(self):
         """The title request runs after the turn is durable and the SSE stream is closed."""

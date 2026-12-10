@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { copyText } from '../lib/clipboard'
 
 const props = defineProps<{
@@ -9,6 +9,9 @@ const props = defineProps<{
 
 type CopyState = 'idle' | 'copied' | 'failed'
 const state = ref<CopyState>('idle')
+const copyLabel = computed(() =>
+  state.value === 'copied' ? '已复制' : state.value === 'failed' ? '复制失败' : '复制代码',
+)
 let resetTimer: ReturnType<typeof setTimeout> | null = null
 
 function clearReset(): void {
@@ -34,13 +37,18 @@ onBeforeUnmount(clearReset)
 <template>
   <div class="md-code-block">
     <div class="md-code-block-head">
-      <span class="md-code-block-language">{{ language || 'text' }}</span>
+      <div class="md-code-block-heading">
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path d="m5.2 4.7-3.3 3.3 3.3 3.3m5.6-6.6 3.3 3.3-3.3 3.3M9.5 3l-3 10" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <span class="md-code-block-language" :title="language || undefined">{{ language || '纯文本' }}</span>
+      </div>
       <button
         type="button"
-        class="md-code-block-copy"
+        class="icon-action md-code-block-copy"
         :class="{ copied: state === 'copied', failed: state === 'failed' }"
-        :title="state === 'copied' ? '已复制' : state === 'failed' ? '复制失败' : '复制代码'"
-        :aria-label="state === 'copied' ? '已复制' : state === 'failed' ? '复制失败' : '复制代码'"
+        :title="copyLabel"
+        :aria-label="copyLabel"
         @click="copy"
       >
         <svg v-if="state === 'copied'" viewBox="0 0 16 16" aria-hidden="true">
@@ -52,6 +60,10 @@ onBeforeUnmount(clearReset)
             stroke-linecap="round"
             stroke-linejoin="round"
           />
+        </svg>
+        <svg v-else-if="state === 'failed'" viewBox="0 0 16 16" aria-hidden="true">
+          <circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.2" />
+          <path d="M8 5.3v3.1m0 2.2h.01" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
         </svg>
         <svg v-else viewBox="0 0 16 16" aria-hidden="true">
           <rect
@@ -72,86 +84,112 @@ onBeforeUnmount(clearReset)
             stroke-linecap="round"
           />
         </svg>
-        <span v-if="state !== 'idle'" class="md-code-block-copy-label" role="status">
-          {{ state === 'copied' ? '已复制' : '复制失败' }}
-        </span>
       </button>
     </div>
-    <pre><code>{{ code }}</code></pre>
+    <pre class="md-code-block-body"><code><slot>{{ code }}</slot></code></pre>
   </div>
 </template>
 
 <style scoped>
-/* 使用 md- 前缀避开设置页覆盖到的全局 .code-block：它带有 max-height:220px
-   和 overflow:auto，会把 Markdown 代码块裁成固定高度并出现内部纵向滚动。 */
+@font-face {
+  font-family: 'JetBrains Mono Markdown';
+  src: url('../assets/fonts/jetbrains-mono-latin-500-normal.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+}
+
 .md-code-block {
-  margin: 0 0 14px;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
   background: var(--card);
 }
+.md-code-block:last-child { margin-bottom: 0; }
 
 .md-code-block-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-height: 26px;
-  padding: 0 14px;
-  background: transparent;
+  padding: 4px 8px 4px 12px;
+  border-bottom: 1px solid var(--border);
+  border-radius: 5px 5px 0 0;
+  background: var(--paper-deep);
 }
 
-.md-code-block-language {
-  color: var(--muted);
-  font: 10px/1.4 var(--mono);
-  letter-spacing: 0.02em;
-}
-
-.md-code-block-copy {
-  display: inline-flex;
+.md-code-block-heading {
+  display: flex;
   align-items: center;
-  gap: 4px;
-  height: 22px;
-  padding: 0 5px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--soft);
-  font-size: 10px;
-  line-height: 1;
-  cursor: pointer;
-  transition: background 140ms ease, color 140ms ease;
+  min-width: 0;
+  gap: 8px;
+  color: var(--muted);
+}
+.md-code-block-language {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 11px/1.55 var(--mono);
 }
 
-.md-code-block-copy:hover {
-  background: var(--hover-bg);
-  color: var(--ink);
-}
-
+.md-code-block-copy { flex: none; }
 .md-code-block-copy.copied {
-  color: var(--emerald);
+  color: var(--emerald-deep);
 }
-
 .md-code-block-copy.failed {
   color: var(--danger);
 }
-
-.md-code-block-copy svg {
+.md-code-block-heading svg {
   width: 14px;
   height: 14px;
-  display: block;
   flex: none;
 }
 
-.md-code-block-copy-label {
-  white-space: nowrap;
-}
-
-/* 与代码区共用同一块底色，并去掉 prose pre 自带的边框与上下高度限制。 */
-.prose .md-code-block pre,
-.md-code-block pre {
+/* 覆盖正文 pre 的默认背景。长行仅在正文内横向滚动，标题和复制按钮保持可见。 */
+.prose .md-code-block .md-code-block-body {
   margin: 0;
+  padding: 10px 14px;
   border: 0;
-  border-radius: 0;
+  border-radius: 0 0 5px 5px;
   background: transparent;
-  max-height: none;
+  overflow-x: auto;
+  scrollbar-color: var(--scroll-thumb) transparent;
+  font-size: 11px;
+  font-style: normal;
+  line-height: 1.4;
+}
+.prose .md-code-block-body code {
+  font-family: 'JetBrains Mono Markdown', 'NSimSun', var(--mono);
+  font-size: inherit;
+  font-weight: 500;
+  font-variant-ligatures: none;
+  letter-spacing: 0.02em;
+}
+.md-code-block-body :deep(.hljs-comment),
+.md-code-block-body :deep(.hljs-quote) {
+  color: var(--muted);
+}
+.md-code-block-body :deep(.hljs-keyword),
+.md-code-block-body :deep(.hljs-selector-tag),
+.md-code-block-body :deep(.hljs-tag),
+.md-code-block-body :deep(.hljs-literal),
+.md-code-block-body :deep(.hljs-deletion) {
+  color: var(--danger);
+}
+.md-code-block-body :deep(.hljs-string),
+.md-code-block-body :deep(.hljs-regexp),
+.md-code-block-body :deep(.hljs-addition) {
+  color: var(--emerald-deep);
+}
+.md-code-block-body :deep(.hljs-title),
+.md-code-block-body :deep(.hljs-built_in),
+.md-code-block-body :deep(.hljs-type),
+.md-code-block-body :deep(.hljs-number),
+.md-code-block-body :deep(.hljs-attr),
+.md-code-block-body :deep(.hljs-attribute),
+.md-code-block-body :deep(.hljs-meta) {
+  color: var(--accent-text);
 }
 </style>

@@ -10,9 +10,13 @@ import footnote from 'markdown-it-footnote'
 import superscript from 'markdown-it-sup'
 import subscript from 'markdown-it-sub'
 import DOMPurify from 'dompurify'
+import hljs from 'highlight.js/lib/common'
+import powershell from 'highlight.js/lib/languages/powershell'
 import CodeBlock from '../components/CodeBlock.vue'
 import MermaidBlock from '../components/MermaidBlock.vue'
 import RawHtml from '../components/RawHtml.vue'
+
+hljs.registerLanguage('powershell', powershell)
 
 const md = new MarkdownIt({
   html: true,
@@ -150,13 +154,30 @@ function elementProps(element: Element): Record<string, string | boolean> {
   return props
 }
 
-function convertChildren(element: Element, context: RenderContext): VNodeChild[] {
+function convertChildren(element: ParentNode, context: RenderContext): VNodeChild[] {
   const children: VNodeChild[] = []
   for (const child of Array.from(element.childNodes)) {
     const converted = convertNode(child, context)
     if (converted !== null) children.push(converted)
   }
   return children
+}
+
+function renderCodeBlock(block: CodeBlockData, key: string, context: RenderContext): VNodeChild {
+  const props = { ...block, key }
+  // 长代码块在流式响应中会反复解析，保留纯文本以限制主线程开销。
+  if (block.code.length > 30_000 || !block.language || !hljs.getLanguage(block.language)) {
+    return h(CodeBlock, props)
+  }
+  const { value } = hljs.highlight(block.code, { language: block.language, ignoreIllegals: true })
+  const tokens = DOMPurify.sanitize(value, {
+    ALLOWED_TAGS: ['span'],
+    ALLOWED_ATTR: ['class'],
+    RETURN_DOM_FRAGMENT: true,
+  })
+  if (!tokens) return h(CodeBlock, props)
+  const children = convertChildren(tokens, context)
+  return h(CodeBlock, props, { default: () => children })
 }
 
 function convertNode(node: Node, context: RenderContext): VNodeChild | null {
@@ -171,11 +192,7 @@ function convertNode(node: Node, context: RenderContext): VNodeChild | null {
   if (codeIndex !== null) {
     const block = context.codeBlocks[Number(codeIndex)]
     if (block === undefined) return null
-    return h(CodeBlock, {
-      language: block.language,
-      code: block.code,
-      key: `code-${codeIndex}`,
-    })
+    return renderCodeBlock(block, `code-${codeIndex}`, context)
   }
   // Indented fences and raw HTML <pre><code> blocks reach the renderer without
   // the fence hook; keep the same header and copy action for them.
@@ -184,11 +201,10 @@ function convertNode(node: Node, context: RenderContext): VNodeChild | null {
     if (codeElement !== undefined) {
       const className = codeElement.getAttribute('class') || ''
       const match = /(?:^|\s)(?:language|lang)-([\w.+-]+)/i.exec(className)
-      return h(CodeBlock, {
+      return renderCodeBlock({
         language: match ? match[1].toLowerCase() : '',
         code: codeElement.textContent || '',
-        key: `pre-${context.blockCounter.value += 1}`,
-      })
+      }, `pre-${context.blockCounter.value += 1}`, context)
     }
   }
   // KaTeX uses inline SVG for radicals, stretchy braces and other glyphs whose

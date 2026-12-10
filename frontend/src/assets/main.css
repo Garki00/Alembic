@@ -126,7 +126,11 @@ html.resizing body { user-select: none; cursor: col-resize; }
 }
 .sidebar-resizer { right: 0; }
 .inspector-resizer { left: -4px; }
-.sidebar-resizer::after,
+/* 直接高亮侧栏边框，让反馈线与边缘重合，拖动热区仍留在侧栏内。 */
+.sidebar:has(.sidebar-resizer:hover),
+html.resizing .sidebar {
+    border-right-color: var(--emerald);
+}
 .inspector-resizer::after {
     content: "";
     position: absolute;
@@ -137,9 +141,7 @@ html.resizing body { user-select: none; cursor: col-resize; }
     background: transparent;
     transition: background 120ms ease;
 }
-.sidebar-resizer:hover::after,
 .inspector-resizer:hover::after,
-html.resizing .sidebar-resizer::after,
 html.resizing .inspector-resizer::after {
     background: var(--emerald);
 }
@@ -1313,15 +1315,6 @@ html.resizing .sidebar-toggle { transition: none; }
 .code-result.error { border-color: var(--danger-border); background: var(--danger-bg); color: var(--danger); }
 
 /* ---------- 通用设置 ---------- */
-.settings-group + .settings-group { margin-top: 22px; }
-.settings-group-title {
-    font-size: 13.5px;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    color: var(--ink);
-    padding: 2px 2px 0;
-    margin-bottom: 8px;
-}
 .general-list {
     display: grid;
     gap: 0;
@@ -1341,54 +1334,6 @@ html.resizing .sidebar-toggle { transition: none; }
 .general-row:last-child { border-bottom: 0; }
 .general-title { font-size: 12.5px; font-weight: 600; color: var(--ink); margin-bottom: 3px; }
 .general-desc { font-size: 11px; color: var(--muted); line-height: 1.65; max-width: 460px; }
-/* 权限规则编辑器 */
-.rule-hint { margin: 0 2px 8px; font-size: 11px; color: var(--muted); }
-.rule-row {
-    display: grid;
-    grid-template-columns: 190px minmax(0, 1fr) 28px;
-    gap: 8px;
-    align-items: center;
-    padding: 8px 2px;
-    border-bottom: 1px solid var(--border-soft);
-}
-.rule-row:last-of-type { border-bottom: 0; }
-.rule-tool { width: 100%; }
-.rule-content {
-    padding: 5px 8px;
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    background: var(--card);
-    font: 11.5px var(--mono);
-    color: var(--ink);
-}
-.rule-content:focus {
-    outline: none;
-    border-color: var(--accent-focus);
-    box-shadow: 0 0 0 3px rgba(220, 239, 227, 0.7);
-}
-.rule-remove { width: 26px; height: 26px; color: var(--soft); }
-.rule-remove:hover { color: var(--danger); border-color: var(--danger-border); }
-.rule-empty { padding: 10px 2px; font-size: 11px; color: var(--soft); }
-.rule-add { width: fit-content; margin: 10px 0 12px; }
-.rule-foot { display: flex; justify-content: flex-end; padding: 18px 2px 4px; }
-.rule-project-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 2px;
-    border-bottom: 1px solid var(--border-soft);
-    font-size: 11.5px;
-}
-.rule-project-row:last-child { border-bottom: 0; }
-.rule-project-behavior {
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    padding: 0 8px;
-    line-height: 1.7;
-    font-size: 10.5px;
-    color: var(--muted);
-}
-.rule-project-content { font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
 .general-control { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; }
 .general-row-stack { grid-template-columns: 1fr; gap: 8px; }
 .general-control-wide { width: 100%; align-items: stretch; }
@@ -1421,6 +1366,19 @@ html.resizing .sidebar-toggle { transition: none; }
 }
 .general-select:focus { outline: none; border-color: var(--accent-focus); box-shadow: 0 0 0 3px rgba(220, 239, 227, 0.7); }
 .general-select:disabled { opacity: 0.55; }
+@supports (appearance: base-select) and selector(::picker(select)) {
+    /* 展开面板由浏览器单独绘制，需要启用可自定义的选择器外观。 */
+    .general-select,
+    .general-select::picker(select) {
+        appearance: base-select;
+    }
+    .general-select::picker(select) {
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: var(--card);
+        color: var(--ink);
+    }
+}
 .general-hint { font-size: 9.5px; color: var(--soft); text-align: right; max-width: 190px; }
 /* 流式生成中的“正在输入”光标：挂在 .prose 的伪元素上，
    这样每帧重写 prose.innerHTML 时不会被丢掉，收尾摘掉 .streaming 即彻底消失。 */
@@ -2126,6 +2084,54 @@ html.resizing .sidebar-toggle { transition: none; }
 .tab:hover { color: var(--ink); background: #edf2e9; }
 .tab.active { background: var(--card); border-color: var(--border); color: var(--ink); font-weight: 600; }
 .tab-panel { padding: 20px 24px 24px; overflow-y: auto; min-height: 0; }
+.settings-page {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    min-width: 0;
+    min-height: 0;
+}
+.settings-page-header {
+    display: grid;
+    gap: 12px;
+    padding: 16px 24px 12px;
+    border-bottom: 1px solid var(--border);
+}
+.settings-page-heading,
+.settings-page-toolbar,
+.settings-page-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.settings-page-heading,
+.settings-page-toolbar { justify-content: space-between; }
+.settings-page-heading h3 {
+    margin: 0;
+    font: 400 18px var(--serif);
+}
+.settings-page-body {
+    min-width: 0;
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+    padding: 16px 24px 24px;
+}
+.settings-page-action { display: inline-flex; align-items: center; gap: 5px; }
+.settings-page-action svg { width: 13px; height: 13px; flex: none; }
+.settings-page-empty {
+    display: grid;
+    justify-items: start;
+    gap: 8px;
+    padding: 16px;
+    border: 1px dashed var(--border);
+    border-radius: 6px;
+    background: var(--card);
+}
+.settings-page-empty h4 { margin: 0; font-size: 13px; font-weight: 600; }
+@media (max-width: 760px) {
+    .settings-page-header,
+    .settings-page-body { padding-inline: 12px; }
+}
 .panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .muted { color: var(--muted); font-size: 12px; margin: 0; }
 .panel-actions { display: flex; gap: 8px; flex: none; }
@@ -2152,7 +2158,6 @@ html.resizing .sidebar-toggle { transition: none; }
     font-weight: 500;
 }
 .model-meta { font-size: 10.5px; color: var(--muted); font-family: var(--mono); overflow-wrap: anywhere; }
-.model-actions { display: flex; gap: 6px; flex: none; }
 .btn-mini {
     border: 1px solid var(--border);
     background: var(--card);
@@ -2222,8 +2227,6 @@ html.resizing .sidebar-toggle { transition: none; }
 .tool-list { display: grid; gap: 12px; margin-top: 14px; }
 .tool-card { border: 1px solid var(--border); border-radius: 5px; background: var(--card); padding: 14px; }
 /* ---------- 工具视图切换 ---------- */
-.tools-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
-.tools-head .muted { margin: 0; }
 .view-switch {
     position: relative;
     display: inline-flex;
@@ -2236,16 +2239,18 @@ html.resizing .sidebar-toggle { transition: none; }
 .view-switch::before {
     content: "";
     position: absolute;
-    top: 2px;
+    /* 轨道随容器布局变化时，滑块仍以实际高度的中点对齐。 */
+    top: 50%;
     left: 2px;
     width: 28px;
     height: 26px;
     border: 1px solid var(--border);
     border-radius: 999px;
     background: var(--card);
+    transform: translateY(-50%);
     transition: transform 180ms ease;
 }
-.view-switch.list::before { transform: translateX(28px); }
+.view-switch.list::before { transform: translate(28px, -50%); }
 .view-switch-btn {
     position: relative;
     z-index: 1;
@@ -2571,13 +2576,6 @@ html.resizing .sidebar-toggle { transition: none; }
     background: var(--surface-tint);
     box-shadow: inset 0 0 0 1px var(--accent-focus);
 }
-.provider-icon {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    border-radius: 9px;
-    flex: none;
-}
 .provider-option-text {
     display: flex;
     flex-direction: column;
@@ -2746,27 +2744,6 @@ html.resizing .sidebar-toggle { transition: none; }
 
 /* ---------- 供应商（设置 → 模型） ---------- */
 .onboarding-card { width: min(920px, 100%); }
-.provider-list { display: grid; gap: 10px; margin: 16px 0; }
-.provider-list .model-form { margin: 0; }
-.provider-card {
-    display: flex;
-    align-items: flex-start;
-    gap: 12px;
-    padding: 12px 14px;
-    border: 1px solid var(--border);
-    border-radius: 5px;
-    background: var(--card);
-}
-.provider-card.active { border-color: var(--accent-focus); background: var(--surface-tint); }
-.provider-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-.provider-type {
-    font-size: 9px;
-    font-weight: 400;
-    color: var(--soft);
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    padding: 0 6px;
-}
 .provider-editor { display: flex; flex-direction: column; gap: 14px; }
 .provider-connection { margin-top: 2px; }
 .provider-models {
@@ -3617,6 +3594,9 @@ html.resizing .sidebar-toggle { transition: none; }
 .session-title-wrap { flex: 1; min-width: 0; overflow: hidden; }
 .session-title { display: inline-block; white-space: nowrap; font-size: 12.5px; line-height: 1.5; }
 .session-title.marquee {
+    /* 滚动完整标题，由外层容器裁剪可见区域。 */
+    flex: none;
+    text-overflow: clip;
     animation-name: session-marquee;
     animation-timing-function: linear;
     animation-iteration-count: infinite;
