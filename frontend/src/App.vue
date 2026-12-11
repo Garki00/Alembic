@@ -3,6 +3,7 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AppNavigation from './components/AppNavigation.vue'
 import AppSidebar from './components/AppSidebar.vue'
 import AppTitlebar from './components/AppTitlebar.vue'
+import AutomationOutput from './components/AutomationOutput.vue'
 import ChatComposer from './components/ChatComposer.vue'
 import ChatTopbar from './components/ChatTopbar.vue'
 import ChatTranscript from './components/ChatTranscript.vue'
@@ -207,18 +208,19 @@ function onKeydown(event: KeyboardEvent): void {
   }
 }
 
+watch(composerDock, (dock) => {
+  dockObserver?.disconnect()
+  if (!dock || typeof ResizeObserver === 'undefined') return
+  dockObserver = new ResizeObserver(() => {
+    mainEl.value?.style.setProperty('--composer-dock-height', `${dock.offsetHeight}px`)
+  })
+  dockObserver.observe(dock)
+}, { flush: 'post' })
+
 onMounted(() => {
   document.addEventListener('keydown', onKeydown)
   // 跟随系统时，系统切换深浅色要立刻生效
   stopSystemThemeWatch = watchSystemTheme(() => applyTheme(workspace.preferences?.theme))
-  // 输入区浮在对话区底部：把它的高度写进 CSS 变量，滚动区据此留出底部空间
-  if (composerDock.value && typeof ResizeObserver !== 'undefined') {
-    dockObserver = new ResizeObserver(() => {
-      const height = composerDock.value?.offsetHeight ?? 0
-      mainEl.value?.style.setProperty('--composer-dock-height', `${height}px`)
-    })
-    dockObserver.observe(composerDock.value)
-  }
   window.addEventListener('resize', queueClamp)
   queueClamp()
   processes.init()
@@ -252,9 +254,10 @@ onBeforeUnmount(() => {
       :class="{
         'sidebar-open': isDesktop && sidebarFloats && ui.sidebarOpen,
         'sidebar-collapsed': isDesktop && !sidebarFloats && ui.sidebarCollapsed,
-        'inspector-open': inspector.open,
+        'inspector-open': inspector.open && !ui.automationMode,
         'inspector-overlay': inspectorOverlay,
         'role-mode': ui.roleMode,
+        'automation-mode': ui.automationMode,
       }"
       :style="{
         '--navigation-width': `${NAVIGATION_WIDTH}px`,
@@ -265,7 +268,7 @@ onBeforeUnmount(() => {
       <AppNavigation />
       <AppSidebar :inert="isDesktop && (sidebarFloats ? !ui.sidebarOpen : ui.sidebarCollapsed)" />
       <PanelToggle
-        v-if="!ui.roleMode"
+        v-if="!ui.roleMode && !ui.automationMode"
         class="inspector-toggle"
         side="right"
         :open="inspector.open"
@@ -273,17 +276,20 @@ onBeforeUnmount(() => {
         @toggle="inspector.toggle()"
       />
       <main ref="mainEl" class="main">
-        <ChatTopbar />
-        <ProcessPanel v-if="processes.panelOpen && !ui.roleMode" />
-        <SubagentPanel v-if="subagents.panelOpen && !ui.roleMode" />
-        <ChatTranscript />
-        <div ref="composerDock" class="composer-dock">
-          <TodoPanel v-if="chat.todos.length && !ui.roleMode" :items="chat.todos" />
-          <ChatComposer />
-        </div>
+        <AutomationOutput v-if="ui.automationMode" />
+        <template v-else>
+          <ChatTopbar />
+          <ProcessPanel v-if="processes.panelOpen && !ui.roleMode" />
+          <SubagentPanel v-if="subagents.panelOpen && !ui.roleMode" />
+          <ChatTranscript />
+          <div ref="composerDock" class="composer-dock">
+            <TodoPanel v-if="chat.todos.length && !ui.roleMode" :items="chat.todos" />
+            <ChatComposer />
+          </div>
+        </template>
       </main>
       <Transition name="pane">
-        <InspectorSidebar v-if="inspector.open && !ui.roleMode" />
+        <InspectorSidebar v-if="inspector.open && !ui.roleMode && !ui.automationMode" />
       </Transition>
       <div
         v-if="isDesktop && sidebarFloats && ui.sidebarOpen"
@@ -302,7 +308,7 @@ onBeforeUnmount(() => {
   <OnboardingModal v-if="workspace.ready && workspace.firstRun" />
   <SettingsModal v-else-if="ui.settingsOpen" />
   <WorkspaceModal v-if="ui.workspaceModalOpen" />
-  <SubagentApprovalBar v-if="!ui.roleMode" />
+  <SubagentApprovalBar v-if="!ui.roleMode && !ui.automationMode" />
   <GlobalTooltip />
   <ToastHost />
 </template>

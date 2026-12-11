@@ -79,6 +79,7 @@ npm --prefix frontend run build
 | --- | --- |
 | [使用手册](docs/README_DETAILS.md) | 工作区、对话、Markdown 高亮、权限、配置与 CLI |
 | [模型与生图](docs/models.md) | API 协议、模型类型、生图、供应商品牌 SVG |
+| [自动化任务](docs/automations.md) | 时间计划、独立会话与执行记录 |
 | [扩展](docs/extensions.md) · [子代理](docs/subagents.md) | 安装、运行语义和接口 |
 | [打包](docs/packaging.md) · [可移植运行时](docs/runtimes.md) | Windows 发布与运行时校验 |
 | [架构交接](docs/HANDOVER.md) · [仓库约定](AGENTS.md) · [设计系统](DESIGN.md) | 开发和维护 |

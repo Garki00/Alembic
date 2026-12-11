@@ -14,24 +14,13 @@ const props = defineProps<{
   workspace: WorkspaceInfo
   sessions: SessionSummary[]
   totalCount: number
-  dropId?: string
-  dropBefore?: boolean
-  workspaceDropId?: string
-  workspaceDropBefore?: boolean
+  sortingSessionId?: string
   /** 这个工作区里是否有一个还没发消息的新对话占位 */
   draft?: boolean
 }>()
 
 const emit = defineEmits<{
   (event: 'session-select', session: SessionSummary): void
-  (event: 'dragstart', id: string): void
-  (event: 'dragover', id: string, before: boolean): void
-  (event: 'dragend'): void
-  (event: 'drop', id: string): void
-  (event: 'workspace-dragstart', id: string): void
-  (event: 'workspace-dragover', id: string, before: boolean): void
-  (event: 'workspace-dragend'): void
-  (event: 'workspace-drop', id: string): void
 }>()
 
 const store = useWorkspaceStore()
@@ -59,11 +48,9 @@ const renameValue = ref('')
 const renameInput = ref<HTMLInputElement | null>(null)
 
 const expanded = () => ui.isExpanded(props.workspace.id)
-let dragEndedAt = 0
 
 function onHeadClick(): void {
   if (renaming.value) return
-  if (Date.now() - dragEndedAt < 200) return
   if (store.activeWorkspaceId !== props.workspace.id) {
     void store.activateWorkspace(props.workspace.id)
   }
@@ -136,39 +123,6 @@ async function confirmRemove(): Promise<void> {
   }
 }
 
-function forwardDragOver(id: string, before: boolean): void {
-  emit('dragover', id, before)
-}
-
-function onWorkspaceDragStart(event: DragEvent): void {
-  if (renaming.value) {
-    event.preventDefault()
-    return
-  }
-  emit('workspace-dragstart', props.workspace.id)
-  if (event.dataTransfer) {
-    event.dataTransfer.setData('text/plain', props.workspace.id)
-    event.dataTransfer.effectAllowed = 'move'
-  }
-}
-
-function onWorkspaceDragOver(event: DragEvent): void {
-  if (renaming.value) return
-  event.preventDefault()
-  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
-  emit('workspace-dragover', props.workspace.id, event.clientY < rect.top + rect.height / 2)
-}
-
-function onWorkspaceDrop(event: DragEvent): void {
-  event.preventDefault()
-  dragEndedAt = Date.now()
-  emit('workspace-drop', props.workspace.id)
-}
-
-function onWorkspaceDragEnd(): void {
-  dragEndedAt = Date.now()
-  emit('workspace-dragend')
-}
 </script>
 
 <template>
@@ -176,20 +130,14 @@ function onWorkspaceDragEnd(): void {
     class="ws-group"
     :class="{
       active: workspace.id === store.activeWorkspaceId,
-      'drop-before': workspaceDropId === workspace.id && workspaceDropBefore,
-      'drop-after': workspaceDropId === workspace.id && !workspaceDropBefore,
     }"
     :data-id="workspace.id"
   >
     <div
       class="ws-head"
-      :draggable="!renaming"
+      :data-sort-workspace="!renaming ? workspace.id : undefined"
       @click="onHeadClick"
       @contextmenu="openContextMenu"
-      @dragstart="onWorkspaceDragStart"
-      @dragover="onWorkspaceDragOver"
-      @dragend="onWorkspaceDragEnd"
-      @drop="onWorkspaceDrop"
     >
       <span class="ws-caret"><ChevronIcon :direction="expanded() ? 'down' : 'right'" /></span>
 
@@ -232,9 +180,10 @@ function onWorkspaceDragEnd(): void {
       <button type="button" class="ws-menu-item danger" @click="removeWorkspace">删除</button>
     </FloatingMenu>
 
-    <div v-show="expanded()" class="ws-sessions">
+    <TransitionGroup v-show="expanded()" tag="div" name="sidebar-order" class="ws-sessions">
       <button
         v-if="draft"
+        key="draft"
         type="button"
         class="session-item draft"
         :class="{ active: !chat.sessionId }"
@@ -244,7 +193,7 @@ function onWorkspaceDragEnd(): void {
         <span class="session-draft-dot" aria-hidden="true"></span>
         <span class="session-title">新对话</span>
       </button>
-      <p v-if="!sessions.length && !draft" class="ws-session-empty">
+      <p v-if="!sessions.length && !draft" key="empty" class="ws-session-empty">
         {{ ui.search ? '没有匹配的对话' : '还没有对话' }}
       </p>
       <SessionRow
@@ -253,15 +202,10 @@ function onWorkspaceDragEnd(): void {
         :session="session"
         :active="session.id === chat.sessionId"
         :status="chat.statusOf(session.id)"
-        draggable
-        :drop-hint="dropId === session.id ? (dropBefore ? 'before' : 'after') : ''"
+        :class="{ 'sidebar-sort-slot': sortingSessionId === session.id }"
         @select="emit('session-select', session)"
-        @dragstart="emit('dragstart', $event)"
-        @dragover="forwardDragOver"
-        @dragend="emit('dragend')"
-        @drop="emit('drop', $event)"
       />
-    </div>
+    </TransitionGroup>
 
     <ConfirmDialog
       :open="confirming"
@@ -275,17 +219,4 @@ function onWorkspaceDragEnd(): void {
 
 <style scoped>
 .ws-group { position: relative; }
-.ws-group.drop-before::before,
-.ws-group.drop-after::after {
-  content: "";
-  position: absolute;
-  left: 6px;
-  right: 6px;
-  height: 2px;
-  border-radius: 1px;
-  background: var(--emerald);
-  pointer-events: none;
-}
-.ws-group.drop-before::before { top: -1px; }
-.ws-group.drop-after::after { bottom: -1px; }
 </style>

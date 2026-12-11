@@ -450,14 +450,16 @@ class ModelStore:
         return str(models[0]["id"]) if models else ""
 
     def active(self) -> ModelConfig | None:
-        provider_id = self.active_provider_id
-        model_id = self.active_model_id
+        return self.get_chat_model(self.active_provider_id, self.active_model_id)
+
+    def get_chat_model(self, provider_id: str, model_id: str) -> ModelConfig | None:
+        """Resolve an explicit chat model without changing the active model."""
         if not provider_id or not model_id:
             return None
         provider = self.get_provider(provider_id)
         if provider is None:
             return None
-        model = next((item for item in provider.models if item.id == model_id), None)
+        model = next((item for item in provider.models if item.id == model_id and item.kind == "chat"), None)
         if model is None:
             return None
         return self._model_config(provider, model)

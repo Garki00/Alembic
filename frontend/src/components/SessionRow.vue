@@ -15,17 +15,11 @@ const props = defineProps<{
   session: SessionSummary
   active: boolean
   archived?: boolean
-  draggable?: boolean
-  dropHint?: 'before' | 'after' | ''
   status?: SessionStatus | null
 }>()
 
 const emit = defineEmits<{
   (event: 'select'): void
-  (event: 'dragstart', id: string): void
-  (event: 'dragover', id: string, before: boolean): void
-  (event: 'dragend'): void
-  (event: 'drop', id: string): void
 }>()
 
 const store = useWorkspaceStore()
@@ -107,35 +101,6 @@ function onLeave(): void {
 function onClick(): void {
   if (props.archived || renaming.value || menuOpen.value) return
   emit('select')
-}
-
-function onDragStart(event: DragEvent): void {
-  if (!props.draggable || props.archived) {
-    event.preventDefault()
-    return
-  }
-  emit('dragstart', props.session.id)
-  if (event.dataTransfer) {
-    event.dataTransfer.setData('text/plain', props.session.id)
-    event.dataTransfer.effectAllowed = 'move'
-  }
-}
-
-function onDragOver(event: DragEvent): void {
-  if (!props.draggable || props.archived) return
-  event.preventDefault()
-  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
-  emit('dragover', props.session.id, event.clientY < rect.top + rect.height / 2)
-}
-
-function onDragEnd(): void {
-  emit('dragend')
-}
-
-function onDrop(event: DragEvent): void {
-  if (!props.draggable || props.archived) return
-  event.preventDefault()
-  emit('drop', props.session.id)
 }
 
 async function patch(payload: { title?: string; pinned?: boolean; archived?: boolean }): Promise<void> {
@@ -244,22 +209,16 @@ onBeforeUnmount(() => window.clearTimeout(marqueeTimer))
       active,
       archived,
       pinned,
-      'drop-before': dropHint === 'before',
-      'drop-after': dropHint === 'after',
     }"
     role="button"
     :tabindex="archived ? -1 : 0"
     :aria-current="active ? 'page' : undefined"
-    :draggable="draggable && !archived"
+    :data-sort-session="!archived && !pinned ? session.id : undefined"
     @click="onClick"
     @contextmenu="openContextMenu"
     @keydown.enter.prevent="onClick"
     @mouseenter="onEnter"
     @mouseleave="onLeave"
-    @dragstart="onDragStart"
-    @dragover="onDragOver"
-    @dragend="onDragEnd"
-    @drop="onDrop"
   >
     <span v-if="statusKind" class="session-status" :class="statusKind" :title="statusTitle">
       <svg v-if="statusKind === 'running'" class="spin" viewBox="0 0 16 16" aria-hidden="true">

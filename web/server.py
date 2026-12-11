@@ -16,6 +16,7 @@ import shutil
 import threading
 import uuid
 from collections import defaultdict
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -504,7 +505,16 @@ def create_app(
     sessions = SessionStore(memory_dir or settings.memory_dir)
     sandbox = create_sandbox()
 
-    app = FastAPI(title="ALEMBIC Workspace", version="0.1.0")
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        automation_scheduler.start()
+        try:
+            yield
+        finally:
+            automation_scheduler.stop()
+            extensions.close()
+
+    app = FastAPI(title="ALEMBIC Workspace", version="0.1.0", lifespan=lifespan)
     # 桌面外壳会注入随机 token；不设则保持「本机直接打开就能用」的旧行为。
     # ALEMBIC_TOKEN 为主，SMART_AGENT_TOKEN 仅用于旧桌面外壳兼容。
     token = (
@@ -596,10 +606,6 @@ def create_app(
         except ValueError as exc:  # defensive: role ids come from the store
             raise HTTPException(400, "角色目录无效") from exc
         return SessionStore(root), role
-
-    @app.on_event("shutdown")
-    def close_extensions():
-        extensions.close()
 
     @app.get("/api/extensions")
     def extensions_get():
@@ -1605,14 +1611,18 @@ def create_app(
         return {"session_id": session_id, "items": app.state.todos.load(session_id)}
 
     # ---- 对话（SSE 流式） ----
-    @app.post("/api/chat")
-    def chat(payload: ChatPayload):
+    def chat_events(
+        payload: ChatPayload, *, selected_model=None, selected_workspace=None,
+        session_store=None, unattended_cancel=None,
+    ):
+        unattended = unattended_cancel is not None
+        turn_store = sessions if session_store is None else session_store
         message = (payload.message or "").strip()
         recovery_id = payload.recovery_id.strip()
         if not message and not payload.attachments and not payload.subagent_id and not recovery_id:
             raise HTTPException(400, "消息不能为空")
 
-        model_cfg = models.active()
+        model_cfg = models.active() if selected_model is None else selected_model
         if model_cfg is None:
             raise HTTPException(400, "还没有可用的模型，请先在设置里添加")
 
@@ -1621,7 +1631,7 @@ def create_app(
         if recovery_id:
             if not payload.session_id or message or payload.attachments or payload.process_id or payload.subagent_id:
                 raise HTTPException(400, "恢复回复必须使用原会话和恢复点")
-            _, previous = sessions.load(session_id)
+            _, previous = turn_store.load(session_id)
             payload.workspace_id = previous.workspace_id or None
             payload.workspace = previous.workspace_path
             payload.internal = True
@@ -1630,10 +1640,13 @@ def create_app(
                 "Do not claim that an operation succeeded if its result is missing. "
                 "Explain any remaining work that requires tools."
             )
-        workspace_id, workspace = resolve_workspace(payload.workspace_id, payload.workspace)
+        workspace_id, workspace = (
+            selected_workspace if selected_workspace is not None else
+            resolve_workspace(payload.workspace_id, payload.workspace)
+        )
 
         def valid_recovery() -> bool:
-            visible = sessions.load_display(session_id)
+            visible = turn_store.load_display(session_id)
             return bool(visible and visible[-1].additional_kwargs.get("alembic_recovery_id") == recovery_id)
 
         if recovery_id and not valid_recovery():
@@ -1675,7 +1688,7 @@ def create_app(
                 app.state.continued_processes.add(payload.process_id)
 
         # 子代理的完成通知要进入父模型上下文；即使用户先发了新消息，也一并带上。
-        pending_notifications = [] if recovery_id else app.state.subagents.drain_notifications(session_id)
+        pending_notifications = [] if recovery_id or unattended else app.state.subagents.drain_notifications(session_id)
 
         if payload.subagent_id:
             with app.state.continued_lock:
@@ -1708,7 +1721,10 @@ def create_app(
             registry=app.state.questions,
             emit=emit,
         )
-        gate: ApprovalGate | None = None
+        if unattended:
+            # 自动化运行没有交互回执，沿用权限规则并拒绝需要即时审批的操作。
+            broker.close()
+            question_broker.close()
         prefs = preferences.get()
         requested_mode = (payload.permission_mode or "").strip().lower()
         if requested_mode:
@@ -1721,21 +1737,21 @@ def create_app(
         # User rules may allow/ask/deny; workspace rules may only ask or deny.
         user_rules = app.state.permission_rules.get()
         project_rules = load_project_rules(workspace)
-        memo = app.state.approval_memo.setdefault(session_id, {})
+        memo = {} if unattended else app.state.approval_memo.setdefault(session_id, {})
         gate = ApprovalGate(
             policy=ApprovalPolicy(
                 mode=permission_mode,
                 memo=memo,
                 rules=user_rules,
                 project_rules=project_rules,
-                prompts_enabled=settings.approval_enabled,
+                prompts_enabled=unattended or settings.approval_enabled,
                 shell=terminal,
             ),
             ask=broker.ask,
         )
 
         try:
-            history, _meta = sessions.load(session_id)
+            history, _meta = turn_store.load(session_id)
             recent_requests: list[str] = []
             for item in reversed(history):
                 if getattr(item, "type", "") != "human":
@@ -1746,10 +1762,10 @@ def create_app(
                 if len(recent_requests) == 2:
                     break
             request_text = "\n".join([*reversed(recent_requests), message])
-            activation = app.state.session_activations.setdefault(
+            activation = ToolActivation() if unattended else app.state.session_activations.setdefault(
                 session_id, ToolActivation()
             )
-            cancel_event = threading.Event()
+            cancel_event = unattended_cancel if unattended else threading.Event()
             agent, summarizer = app.state.runtime_factory(
                 model_cfg,
                 set() if recovery_id else tools.enabled_tools(),
@@ -1759,14 +1775,14 @@ def create_app(
                 asker=question_broker.ask,
                 session_id=session_id,
                 todo_store=app.state.todos,
-                process_manager=app.state.processes,
+                process_manager=None if unattended else app.state.processes,
                 emit=emit,
                 request_text=request_text,
                 terminal=terminal,
                 activation=ToolActivation() if recovery_id else activation,
                 cancel_event=cancel_event,
                 sandbox=app.state.sandbox,
-                subagents=None if recovery_id else app.state.subagents,
+                subagents=None if recovery_id or unattended else app.state.subagents,
                 workspace_id=workspace_id,
                 subagent_models=prefs.get("subagent_models") or {},
                 image_model=models.active_image(),
@@ -1783,11 +1799,12 @@ def create_app(
                     if recovery_id and not valid_recovery():
                         events.put(("error", {"message": "恢复点已失效，请刷新对话"}))
                         return
-                    app.state.cancels[session_id] = cancel_event
+                    if not unattended:
+                        app.state.cancels[session_id] = cancel_event
                     session = ChatSession(
                         agent,
                         session_id,
-                        store=sessions,
+                        store=turn_store,
                         summarizer=summarizer,
                         workspace_id=workspace_id,
                         workspace_path=workspace,
@@ -1864,7 +1881,7 @@ def create_app(
         def event_stream():
             completed = False
             try:
-                yield _sse(
+                yield (
                     "meta",
                     {
                         "session_id": session_id,
@@ -1879,7 +1896,7 @@ def create_app(
                         completed = True
                         break
                     kind, data = item
-                    yield _sse(kind, data)
+                    yield kind, data
             finally:
                 # 只有客户端中途断开/流异常才取消本轮。正常结束不能置位：后台
                 # 子代理还持有这个事件，正常完成若置位会把它们误判为被取消，
@@ -1890,11 +1907,81 @@ def create_app(
                 question_broker.close()
                 broker.close()
 
+        return event_stream()
+
+    @app.post("/api/chat")
+    def chat(payload: ChatPayload):
+        events = chat_events(payload)
+
+        def stream():
+            try:
+                for kind, data in events:
+                    yield _sse(kind, data)
+            finally:
+                events.close()
+
         return StreamingResponse(
-            event_stream(),
+            stream(),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
+
+    from web.automations import AutomationConfig, AutomationScheduler, AutomationStore, automation_api
+
+    automation_sessions = SessionStore(sessions.directory / "automations")
+    automation_workspace = paths.data_dir.resolve() / "automation-workspace"
+
+    def automation_model(config: AutomationConfig):
+        model = models.get_chat_model(config.provider_id, config.model_id)
+        if model is None:
+            raise HTTPException(400, "所选对话模型不可用")
+        if config.thinking not in model.thinking_levels and config.thinking != "none":
+            raise HTTPException(400, "所选模型不支持该推理强度")
+        return replace(model, thinking=config.thinking)
+
+    def automation_target(config: AutomationConfig):
+        if not config.workspace_id:
+            directory = paths.data_dir / "automation-workspace"
+            if directory.resolve() != automation_workspace:
+                raise HTTPException(400, "默认工作区目录无效")
+            directory.mkdir(exist_ok=True)
+            if directory.resolve() != automation_workspace:
+                raise HTTPException(400, "默认工作区目录无效")
+            return "", str(automation_workspace)
+        workspace = workspaces.get(config.workspace_id)
+        if workspace is None or not Path(workspace.path).is_dir():
+            raise HTTPException(400, "所选工作区不可用")
+        return workspace.id, workspace.path
+
+    def validate_automation(config: AutomationConfig):
+        automation_model(config)
+        automation_target(config)
+
+    def run_automation(job, stop_event):
+        chunks: list[str] = []
+        output, error = "", "任务未生成执行结果"
+        events = chat_events(
+            ChatPayload(session_id=job.session_id, message=job.config.prompt),
+            selected_model=automation_model(job.config),
+            selected_workspace=automation_target(job.config),
+            session_store=automation_sessions,
+            unattended_cancel=stop_event,
+        )
+        for kind, data in events:
+            if kind == "delta":
+                chunks.append(data["text"])
+            elif kind == "done":
+                output, error = data["text"], data["error"] or ""
+            elif kind == "error":
+                error = data["message"]
+            elif kind == "cancelled":
+                error = "应用已退出，执行中断"
+        return output or "".join(chunks), error
+
+    automation_scheduler = AutomationScheduler(
+        AutomationStore(paths.data_dir / "automations.sqlite3"), run_automation,
+    )
+    app.include_router(automation_api(automation_scheduler, validate_automation, automation_sessions.delete))
 
     # ---- 停止当前轮 ----
     @app.post("/api/sessions/{session_id}/cancel")

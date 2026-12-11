@@ -1,14 +1,16 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { SessionSummary, WorkspaceInfo } from '../api/types'
 import { errorMessage } from '../api/client'
 import { beginResize } from '../lib/resize'
+import { edgeScrollDelta, SIDEBAR_SNAP_DISTANCE } from '../lib/sidebar-sort'
 import { useChatStore } from '../stores/chat'
 import { useUiStore } from '../stores/ui'
 import { useWorkspaceStore } from '../stores/workspace'
 import { useRolesStore } from '../stores/roles'
 import SessionRow from './SessionRow.vue'
 import WorkspaceGroup from './WorkspaceGroup.vue'
+import AutomationSidebar from './AutomationSidebar.vue'
 import RoleSidebar from './RoleSidebar.vue'
 import SunIcon from './SunIcon.vue'
 import ChevronIcon from './ChevronIcon.vue'
@@ -20,12 +22,43 @@ const roles = useRolesStore()
 
 const viewMenuOpen = ref(false)
 const searchInput = ref<HTMLInputElement | null>(null)
-const dragId = ref('')
-const dragOverId = ref('')
-const dragOverBefore = ref(true)
-const workspaceDragId = ref('')
-const workspaceDropId = ref('')
-const workspaceDropBefore = ref(true)
+const listEl = ref<HTMLElement | null>(null)
+
+interface SortItem {
+  kind: 'workspace' | 'session'
+  id: string
+  groupId: string | null
+}
+
+interface SortPointer extends SortItem {
+  scope: HTMLElement
+  pointerId: number
+  startX: number
+  startY: number
+  offsetX: number
+  offsetY: number
+  x: number
+  y: number
+  width: number
+  height: number
+  title: string
+}
+
+interface SortPreview extends SortItem {
+  beforeId: string | null
+  snapped: boolean
+  width: number
+  height: number
+  title: string
+}
+
+const sortPreview = ref<SortPreview | null>(null)
+const sortDragPosition = ref<{ x: number; y: number } | null>(null)
+const sortSlotId = computed(() => sortPreview.value?.snapped ? sortPreview.value.id : '')
+let sortPointer: SortPointer | null = null
+let sortFrame = 0
+let sortListeners: AbortController | null = null
+
 const toolbar = ref<HTMLElement | null>(null)
 
 function onResize(event: PointerEvent): void {
@@ -120,6 +153,33 @@ const flatSessions = computed(() => {
   return ordered(list)
 })
 
+function previewOrder<T>(items: T[], key: (item: T) => string, preview: SortPreview): T[] {
+  const source = items.find((item) => key(item) === preview.id)
+  if (!source) return items
+  const rest = items.filter((item) => key(item) !== preview.id)
+  if (!preview.snapped) return rest
+  const index = preview.beforeId === null ? rest.length : rest.findIndex((item) => key(item) === preview.beforeId)
+  if (index < 0) return items
+  rest.splice(index, 0, source)
+  return rest
+}
+
+const previewGroups = computed(() => {
+  const preview = sortPreview.value
+  if (!preview) return groups.value
+  if (preview.kind === 'workspace') return previewOrder(groups.value, (group) => group.workspace.id, preview)
+  return groups.value.map((group) => group.workspace.id === preview.groupId
+    ? { ...group, sessions: previewOrder(group.sessions, (session) => session.id, preview) }
+    : group)
+})
+
+const previewFlatSessions = computed(() => {
+  const preview = sortPreview.value
+  return preview?.kind === 'session' && preview.groupId === null
+    ? previewOrder(flatSessions.value, (session) => session.id, preview)
+    : flatSessions.value
+})
+
 const isEmpty = computed(() => (
   ui.sessionGrouping === 'flat'
     ? !flatSessions.value.length
@@ -201,86 +261,172 @@ function displayOrderIds(): string[] {
   return groups.value.flatMap((group) => group.sessions.map((item) => item.id))
 }
 
-function onDragStart(id: string): void {
-  dragId.value = id
-  dragOverId.value = ''
+function sessionSortIds(groupId: string | null): string[] {
+  const sessions = groupId === null ? flatSessions.value
+    : groups.value.find((group) => group.workspace.id === groupId)?.sessions ?? []
+  return sessions.filter((session) => !session.pinned).map((session) => session.id)
 }
 
-function onDragOver(id: string, before: boolean): void {
-  // 拖动工作区时，鼠标经过对话行不应留下对话的插入提示。
-  if (workspaceDragId.value) return
-  dragOverId.value = id
-  dragOverBefore.value = before
+function sortableIds(item: SortItem): string[] {
+  return item.kind === 'workspace' ? groups.value.map((group) => group.workspace.id)
+    : sessionSortIds(item.groupId)
 }
 
-function onDragEnd(): void {
-  dragId.value = ''
-  dragOverId.value = ''
-}
+function commitSidebarSort(preview: SortPreview): void {
+  const visible = sortableIds(preview)
+  if (!visible.includes(preview.id)) return
+  const moved = previewOrder(visible, (id) => id, preview)
+  if (moved.every((id, index) => id === visible[index])) return
 
-function onDrop(targetId: string, section: SessionSummary[]): void {
-  const source = dragId.value
-  dragId.value = ''
-  dragOverId.value = ''
-  if (!source || source === targetId) return
-  const listed = section.filter((item) => !item.pinned).map((item) => item.id)
-  if (!listed.includes(source) || !listed.includes(targetId)) return
-  const moved = listed.filter((id) => id !== source)
-  const targetIndex = moved.indexOf(targetId)
-  if (targetIndex < 0) return
-  moved.splice(dragOverBefore.value ? targetIndex : targetIndex + 1, 0, source)
-  const base = ui.manualOrder.length ? [...ui.manualOrder] : displayOrderIds()
-  const firstIndex = base.findIndex((id) => listed.includes(id))
-  const rest = base.filter((id) => !listed.includes(id))
-  const insertAt = firstIndex < 0 ? rest.length : Math.min(firstIndex, rest.length)
-  rest.splice(insertAt, 0, ...moved)
-  ui.setManualOrder(rest)
-}
-
-function onWorkspaceDragStart(id: string): void {
-  workspaceDragId.value = id
-  workspaceDropId.value = ''
-  dragId.value = ''
-  dragOverId.value = ''
-}
-
-function onWorkspaceDragOver(id: string, before: boolean): void {
-  if (!workspaceDragId.value || workspaceDragId.value === id) return
-  workspaceDropId.value = id
-  workspaceDropBefore.value = before
-}
-
-function onWorkspaceDragEnd(): void {
-  workspaceDragId.value = ''
-  workspaceDropId.value = ''
-  dragOverId.value = ''
-}
-
-function onWorkspaceDrop(targetId: string): void {
-  const source = workspaceDragId.value
-  const before = workspaceDropBefore.value
-  onWorkspaceDragEnd()
-  if (!source || source === targetId) return
-  const visible = groups.value.map((group) => group.workspace.id)
-  const wasManual = ui.sessionSort === 'manual'
-  const base = wasManual && ui.workspaceOrder.length ? [...ui.workspaceOrder] : [...visible]
-  for (const id of visible) {
-    if (!base.includes(id)) base.push(id)
+  const workspaceSort = preview.kind === 'workspace'
+  const stored = workspaceSort ? ui.workspaceOrder : ui.manualOrder
+  const base = [...new Set([...stored, ...(workspaceSort ? visible : displayOrderIds())])]
+  // 仅替换本次参与排序的位置，保留筛选隐藏的项目和其他工作区的会话顺序。
+  const visibleSet = new Set(visible)
+  let index = 0
+  const merged = base.map((id) => visibleSet.has(id) ? moved[index++] : id)
+  if (workspaceSort) {
+    if (ui.sessionSort !== 'manual') ui.setSessionSort('manual')
+    ui.setWorkspaceOrder(merged)
+  } else {
+    ui.setManualOrder(merged)
   }
-  if (!base.includes(source) || !base.includes(targetId)) return
-  const moved = base.filter((id) => id !== source)
-  const index = moved.indexOf(targetId)
-  if (index < 0) return
-  moved.splice(before ? index : index + 1, 0, source)
-
-  const nextVisible = moved.filter((id) => visible.includes(id))
-  const changed = nextVisible.some((id, position) => id !== visible[position])
-  if (!changed) return
-
-  // 工作区顺序是手动维护的，拖动重排后视图选项同步为手动排序。
-  if (!wasManual) ui.setSessionSort('manual')
-  ui.setWorkspaceOrder(moved)
 }
+
+function sidebarInsertion(pointer: SortPointer, bounds: DOMRect): string | null {
+  const position = pointer.y - bounds.top + pointer.scope.scrollTop
+  for (const row of pointer.scope.children) {
+    if (!(row instanceof HTMLElement)) continue
+    const id = pointer.kind === 'workspace' ? row.dataset.id : row.dataset.sortSession
+    if (!id || id === pointer.id) continue
+    // 使用布局坐标，避免重排动画中的视觉偏移影响吸附点。
+    if (position < row.offsetTop + row.offsetHeight / 2) return id
+  }
+  return null
+}
+
+function renderSidebarSort(allowScroll = true): void {
+  sortFrame = 0
+  const list = listEl.value
+  const pointer = sortPointer
+  const current = sortPreview.value
+  if (!list || !pointer || !current || !list.contains(pointer.scope)) return
+
+  const bounds = list.getBoundingClientRect()
+  const { x, y, kind, id, groupId, width, height, title, offsetX, offsetY } = pointer
+  const distance = SIDEBAR_SNAP_DISTANCE
+  const nearList = x >= bounds.left - distance && x <= bounds.right + distance
+    && y >= bounds.top - distance && y <= bounds.bottom + distance
+  let scope = pointer.scope.getBoundingClientRect()
+  const previousScroll = list.scrollTop
+  if (allowScroll && nearList) {
+    const delta = edgeScrollDelta(y, bounds.top, bounds.bottom)
+    const step = kind === 'workspace' ? delta : delta < 0
+      ? Math.max(delta, Math.min(0, scope.top - bounds.top))
+      : Math.min(delta, Math.max(0, scope.bottom - bounds.bottom))
+    if (step) {
+      list.scrollTop += step
+      scope = pointer.scope.getBoundingClientRect()
+    }
+  }
+  const snapped = nearList && scope.height > 0
+    && y >= scope.top - distance && y <= scope.bottom + distance
+  const beforeId = snapped ? sidebarInsertion(pointer, scope) : null
+  // 保留插入槽和插入线，实际的拖动项在列表上方沿垂直方向跟手。
+  sortDragPosition.value = { x: (snapped ? pointer.startX : x) - offsetX, y: y - offsetY }
+  if (snapped !== current.snapped || current.beforeId !== beforeId) {
+    sortPreview.value = { kind, id, groupId, beforeId, snapped, width, height, title }
+  }
+  if (list.scrollTop !== previousScroll) sortFrame = requestAnimationFrame(() => renderSidebarSort())
+}
+
+function endSidebarSort(releaseCapture = true): void {
+  const pointer = sortPointer
+  const list = listEl.value
+  cancelAnimationFrame(sortFrame)
+  sortFrame = 0
+  sortListeners?.abort()
+  sortListeners = null
+  sortPointer = null
+  sortPreview.value = null
+  sortDragPosition.value = null
+  document.documentElement.classList.remove('sidebar-pointer-reordering')
+  if (releaseCapture && pointer && list?.hasPointerCapture(pointer.pointerId)) {
+    list.releasePointerCapture(pointer.pointerId)
+  }
+}
+
+function moveSidebarPointer(event: PointerEvent): void {
+  const pointer = sortPointer
+  if (!pointer || pointer.pointerId !== event.pointerId) return
+  if (!(event.buttons & 1)) {
+    endSidebarSort()
+    return
+  }
+  pointer.x = event.clientX
+  pointer.y = event.clientY
+  if (!sortPreview.value) {
+    if (Math.hypot(pointer.x - pointer.startX, pointer.y - pointer.startY) < 5) return
+    const ids = sortableIds(pointer)
+    const { kind, id, groupId, startX, y, offsetX, offsetY, width, height, title } = pointer
+    sortPreview.value = { kind, id, groupId, width, height, title, snapped: true, beforeId: ids[ids.indexOf(id) + 1] ?? null }
+    sortDragPosition.value = { x: startX - offsetX, y: y - offsetY }
+    document.documentElement.classList.add('sidebar-pointer-reordering')
+    window.getSelection()?.removeAllRanges()
+  }
+  const list = listEl.value
+  if (list && !list.hasPointerCapture(pointer.pointerId)) list.setPointerCapture(pointer.pointerId)
+  if (!sortFrame) sortFrame = requestAnimationFrame(() => renderSidebarSort())
+}
+
+function finishSidebarPointer(event: PointerEvent): void {
+  const pointer = sortPointer
+  if (!pointer || pointer.pointerId !== event.pointerId) return
+  if (event.type === 'pointerup' && sortPreview.value) {
+    pointer.x = event.clientX
+    pointer.y = event.clientY
+    cancelAnimationFrame(sortFrame)
+    renderSidebarSort(false)
+    if (sortPreview.value.snapped) commitSidebarSort(sortPreview.value)
+  }
+  endSidebarSort(false)
+}
+
+function startSidebarPointer(event: PointerEvent): void {
+  if (event.button !== 0 || event.pointerType === 'touch' || sortPointer || !(event.target instanceof Element)) return
+  if (event.target.closest('button, input, a, textarea, select')) return
+  const row = event.target.closest<HTMLElement>('[data-sort-workspace], [data-sort-session]')
+  const list = listEl.value
+  if (!row || !list) return
+  const kind = row.dataset.sortWorkspace ? 'workspace' : 'session'
+  const id = row.dataset.sortWorkspace || row.dataset.sortSession
+  const scope = kind === 'workspace' ? list : row.parentElement
+  const groupId = kind === 'session' ? row.closest<HTMLElement>('.ws-group[data-id]')?.dataset.id ?? null : null
+  if (!id || !scope || sortableIds({ kind, id, groupId }).length < 2) return
+  const rect = row.getBoundingClientRect()
+  const title = row.querySelector('.ws-name, .session-title')?.textContent?.trim() || ''
+  const { clientX: x, clientY: y, pointerId } = event
+  sortPointer = {
+    kind, id, groupId, scope, title, pointerId, startX: x, startY: y, x, y,
+    offsetX: x - rect.left, offsetY: y - rect.top, width: rect.width, height: rect.height,
+  }
+  sortListeners = new AbortController()
+  const options = { signal: sortListeners.signal }
+  window.addEventListener('pointermove', moveSidebarPointer, options)
+  window.addEventListener('pointerup', finishSidebarPointer, options)
+  window.addEventListener('pointercancel', finishSidebarPointer, options)
+  window.addEventListener('blur', () => endSidebarSort(), options)
+  window.addEventListener('keydown', (key) => {
+    if (key.key !== 'Escape') return
+    if (sortPreview.value) {
+      key.preventDefault()
+      key.stopPropagation()
+    }
+    endSidebarSort()
+  }, { ...options, capture: true })
+}
+
+watch([query, () => ui.sessionGrouping, () => ui.roleMode, () => ui.automationMode], () => endSidebarSort())
 
 function onDocumentClick(event: MouseEvent): void {
   if (!viewMenuOpen.value) return
@@ -288,23 +434,10 @@ function onDocumentClick(event: MouseEvent): void {
   viewMenuOpen.value = false
 }
 
-/** Any drag finish clears both session and workspace insertion hints. */
-function clearDragState(): void {
-  dragId.value = ''
-  dragOverId.value = ''
-  workspaceDragId.value = ''
-  workspaceDropId.value = ''
-}
-
-onMounted(() => {
-  document.addEventListener('click', onDocumentClick)
-  document.addEventListener('dragend', clearDragState)
-  document.addEventListener('drop', clearDragState)
-})
+onMounted(() => document.addEventListener('click', onDocumentClick))
 onBeforeUnmount(() => {
+  endSidebarSort()
   document.removeEventListener('click', onDocumentClick)
-  document.removeEventListener('dragend', clearDragState)
-  document.removeEventListener('drop', clearDragState)
 })
 </script>
 
@@ -315,22 +448,17 @@ onBeforeUnmount(() => {
       <span class="brand-text">ALEMBIC</span>
     </div>
 
-    <div class="sidebar-inner">
+    <AutomationSidebar v-if="ui.automationMode" />
+    <div v-else class="sidebar-inner">
       <button
         type="button"
         class="new-chat-btn"
         :title="ui.roleMode ? '在当前角色下新建对话' : '在当前工作区新建对话'"
         @click="newChat"
       >
-        <svg viewBox="0 0 16 16" aria-hidden="true">
-          <path
-            d="M13.4 7.6a5.4 5.4 0 0 1-5.4 5.4H4.6L2.2 14.2l.6-2.4A5.4 5.4 0 1 1 13.4 7.6Z"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.25"
-            stroke-linejoin="round"
-          />
-          <path d="M8 6.1v4M6 8.1h4" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M8 3H4.4A1.4 1.4 0 0 0 3 4.4v5.2A1.4 1.4 0 0 0 4.4 11H5v2.4L8.1 11h3.5A1.4 1.4 0 0 0 13 9.6V8.2" />
+          <path d="m7 8 .4-2.2 4-4a1 1 0 0 1 1.4 0l.4.4a1 1 0 0 1 0 1.4l-4 4L7 8Z" />
         </svg>
         <span>新对话</span>
       </button>
@@ -432,15 +560,16 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <nav v-if="!ui.roleMode" class="workspace-list" aria-label="工作区与对话">
+      <nav v-if="!ui.roleMode" ref="listEl" class="workspace-list sidebar-sort-list" aria-label="工作区与对话" @pointerdown="startSidebarPointer">
         <p v-if="isEmpty && !archivedSessions.length" class="muted ws-empty">
           {{ query ? '没有匹配的对话' : (workspace.workspaces.length ? '还没有对话' : '还没有工作区') }}
         </p>
 
         <template v-if="ui.sessionGrouping === 'flat'">
-          <div class="flat-list">
+          <TransitionGroup tag="div" name="sidebar-order" class="flat-list">
             <button
               v-if="chat.draftWorkspaceId"
+              key="draft"
               type="button"
               class="session-item draft"
               :class="{ active: !chat.sessionId }"
@@ -451,44 +580,29 @@ onBeforeUnmount(() => {
               <span class="session-title">新对话</span>
             </button>
             <SessionRow
-              v-for="session in flatSessions"
+              v-for="session in previewFlatSessions"
               :key="session.id"
               :session="session"
               :active="session.id === chat.sessionId"
               :status="chat.statusOf(session.id)"
-              draggable
-              :drop-hint="dragOverId === session.id ? (dragOverBefore ? 'before' : 'after') : ''"
+              :class="{ 'sidebar-sort-slot': sortPreview?.kind === 'session' && sortSlotId === session.id }"
               @select="openSession(session)"
-              @dragstart="onDragStart"
-              @dragover="onDragOver"
-              @dragend="onDragEnd"
-              @drop="onDrop($event, flatSessions)"
             />
-          </div>
+          </TransitionGroup>
         </template>
-        <template v-else>
+        <TransitionGroup v-else name="sidebar-order">
           <WorkspaceGroup
-            v-for="group in groups"
+            v-for="group in previewGroups"
             :key="group.workspace.id"
             :workspace="group.workspace"
             :sessions="group.sessions"
             :total-count="group.total"
             :draft="isDraftWorkspace(group.workspace.id)"
-            :drop-id="dragOverId"
-            :drop-before="dragOverBefore"
-            :workspace-drop-id="workspaceDropId"
-            :workspace-drop-before="workspaceDropBefore"
+            :class="{ 'sidebar-sort-slot': sortPreview?.kind === 'workspace' && sortSlotId === group.workspace.id }"
+            :sorting-session-id="sortPreview?.kind === 'session' && sortPreview.groupId === group.workspace.id ? sortSlotId : ''"
             @session-select="openSession"
-            @dragstart="onDragStart"
-            @dragover="onDragOver"
-            @dragend="onDragEnd"
-            @drop="onDrop($event, group.sessions)"
-            @workspace-dragstart="onWorkspaceDragStart"
-            @workspace-dragover="onWorkspaceDragOver"
-            @workspace-dragend="onWorkspaceDragEnd"
-            @workspace-drop="onWorkspaceDrop"
           />
-        </template>
+        </TransitionGroup>
 
         <div v-if="archivedSessions.length" class="ws-group archived-group">
           <div class="ws-head" @click="ui.archivedOpen = !ui.archivedOpen">
@@ -519,4 +633,18 @@ onBeforeUnmount(() => {
       @pointerdown="onResize"
     ></div>
   </aside>
+  <Teleport to="body">
+    <div
+      v-if="sortPreview && sortDragPosition"
+      class="sidebar-sort-floating"
+      aria-hidden="true"
+      :style="{
+        width: `${sortPreview.width}px`,
+        height: `${sortPreview.height}px`,
+        transform: `translate3d(${sortDragPosition.x}px, ${sortDragPosition.y}px, 0)`,
+      }"
+    >
+      <span class="session-title">{{ sortPreview.title }}</span>
+    </div>
+  </Teleport>
 </template>

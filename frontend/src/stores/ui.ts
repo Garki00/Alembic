@@ -46,6 +46,7 @@ export const useUiStore = defineStore('ui', {
     settingsOpen: false,
     settingsTab: 'general' as SettingsTab,
     roleMode: false,
+    automationMode: false,
     activeRoleId: '',
     workspaceModalOpen: false,
     toastVisible: false,

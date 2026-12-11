@@ -13,10 +13,16 @@ const inspector = useInspectorStore()
 const roles = useRolesStore()
 const workspace = useWorkspaceStore()
 const switching = ref(false)
-const scheduledTasks = ref<HTMLDialogElement | null>(null)
+function openAutomations(): void {
+  ui.automationMode = true
+  inspector.hide()
+  if (window.alembic && window.matchMedia('(max-width: 960px)').matches) ui.sidebarOpen = true
+}
 
 async function selectMode(roleMode: boolean): Promise<void> {
-  if (ui.roleMode === roleMode || switching.value) return
+  if (switching.value) return
+  ui.automationMode = false
+  if (ui.roleMode === roleMode) return
   switching.value = true
   try {
     await toggleMode()
@@ -79,20 +85,20 @@ async function toggleMode(): Promise<void> {
 <template>
   <nav class="app-navigation" aria-label="应用导航">
     <div class="app-mode-switch" role="group" aria-label="工作模式">
-      <button type="button" :class="{ active: !ui.roleMode }" :aria-pressed="!ui.roleMode" title="聊天模式" aria-label="聊天模式" :disabled="switching" @click="selectMode(false)">
+      <button type="button" :class="{ active: !ui.automationMode && !ui.roleMode }" :aria-pressed="!ui.automationMode && !ui.roleMode" title="聊天模式" aria-label="聊天模式" :disabled="switching" @click="selectMode(false)">
         <svg viewBox="0 0 16 16" aria-hidden="true">
           <rect x="2.4" y="3.4" width="11.2" height="9.2" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.3" />
           <path d="M2.8 6.2h10.4M5.6 9.2h4.8" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
         </svg>
       </button>
-      <button type="button" :class="{ active: ui.roleMode }" :aria-pressed="ui.roleMode" title="角色模式" aria-label="角色模式" :disabled="switching" @click="selectMode(true)">
+      <button type="button" :class="{ active: !ui.automationMode && ui.roleMode }" :aria-pressed="!ui.automationMode && ui.roleMode" title="角色模式" aria-label="角色模式" :disabled="switching" @click="selectMode(true)">
         <svg viewBox="0 0 16 16" aria-hidden="true">
           <circle cx="8" cy="5.4" r="2.6" fill="none" stroke="currentColor" stroke-width="1.3" />
           <path d="M3.4 13.2c.5-2.4 2.3-3.8 4.6-3.8s4.1 1.4 4.6 3.8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
         </svg>
       </button>
     </div>
-    <button type="button" class="panel-toggle" title="定时任务" aria-label="定时任务" aria-haspopup="dialog" @click="scheduledTasks?.showModal()">
+    <button type="button" class="panel-toggle" title="定时任务" aria-label="定时任务" :class="{ 'navigation-active': ui.automationMode }" :aria-pressed="ui.automationMode" :disabled="switching" @click="openAutomations">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
         <circle cx="8" cy="8" r="5.5" />
         <path d="M8 5v3l2 1.2" stroke-linecap="round" stroke-linejoin="round" />
@@ -105,11 +111,4 @@ async function toggleMode(): Promise<void> {
       </svg>
     </button>
   </nav>
-  <dialog ref="scheduledTasks" class="navigation-dialog" aria-labelledby="scheduled-tasks-title" @keydown.esc.stop>
-    <h2 id="scheduled-tasks-title">定时任务</h2>
-    <p>当前版本暂未提供定时任务功能。</p>
-    <form method="dialog">
-      <button type="submit" class="btn-mini" autofocus>关闭</button>
-    </form>
-  </dialog>
 </template>

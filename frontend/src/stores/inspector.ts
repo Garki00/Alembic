@@ -144,6 +144,16 @@ export const useInspectorStore = defineStore('inspector', {
       if (this.tabs.some((tab) => tab.id === id)) this.activeId = id
     },
 
+    moveTab(id: string, beforeId: string | null): void {
+      const source = this.tabs.findIndex((tab) => tab.id === id)
+      const before = beforeId === null ? this.tabs.length : this.tabs.findIndex((tab) => tab.id === beforeId)
+      if (source < 0 || before < 0) return
+      const destination = before > source ? before - 1 : before
+      if (source === destination) return
+      const [tab] = this.tabs.splice(source, 1)
+      this.tabs.splice(destination, 0, tab)
+    },
+
     addTab(tab: InspectorTab, userCreated = true): boolean {
       // 如果超过总数限制，拒绝
       if (this.tabs.length >= 10) {

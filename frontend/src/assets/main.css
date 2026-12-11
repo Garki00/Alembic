@@ -217,19 +217,11 @@ html.resizing .inspector-resizer::after {
     overflow-y: auto;
 }
 .navigation-settings { margin-top: auto; }
-.navigation-dialog {
-    max-width: calc(100% - 32px);
-    padding: 20px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--card);
-    color: var(--ink);
-    box-shadow: var(--shadow);
+.app-navigation .navigation-active {
+    background: var(--mint);
+    border-color: var(--border);
+    color: var(--emerald);
 }
-.navigation-dialog::backdrop { background: color-mix(in srgb, var(--ink) 28%, transparent); }
-.navigation-dialog h2 { margin: 0; font-size: 16px; }
-.navigation-dialog p { margin: 10px 0 16px; color: var(--muted); font-size: 13px; }
-.navigation-dialog form { text-align: right; }
 
 /* 聊天模式 / 角色模式切换 */
 .app-mode-switch {
@@ -445,7 +437,7 @@ html.resizing .inspector-resizer::after {
     padding: 0 26px;
     border-bottom: 1px solid var(--border);
 }
-.app:not(.role-mode):not(.inspector-open) .topbar { padding-right: var(--inspector-toolbar-end); }
+.app:not(.role-mode):not(.automation-mode):not(.inspector-open) .topbar { padding-right: var(--inspector-toolbar-end); }
 .topbar-title {
     font-size: 12px;
     color: var(--muted);
@@ -2046,6 +2038,9 @@ html.resizing .inspector-resizer::after {
     display: grid;
     place-items: center;
     padding: 24px;
+}
+.modal,
+.automation-editor::backdrop {
     background: rgba(76, 85, 73, 0.32);
     backdrop-filter: blur(3px);
     animation: fade 160ms ease-out;
@@ -2234,6 +2229,29 @@ html.resizing .inspector-resizer::after {
     outline: none;
     border-color: var(--accent-focus);
     box-shadow: 0 0 0 3px rgba(220, 239, 227, 0.7);
+}
+/* 设置与自动化表单共享圆角，覆盖主面板和挂到设置卡片的编辑层。 */
+.field .automation-choice,
+.settings-card :is(.settings-body, .settings-sheet) :is(select, textarea, input:not([type]), input[type="text"], input[type="search"], input[type="number"], input[type="password"], input[type="url"], input[type="email"]) {
+    border-radius: 8px;
+}
+@supports (appearance: base-select) and selector(::picker(select)) {
+    :is(.automation-choice, .settings-card select), :is(.automation-choice, .settings-card select)::picker(select) { appearance: base-select; }
+    :is(.automation-choice, .settings-card select)::picker(select) {
+        margin-block: 4px;
+        padding: 4px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: var(--card);
+        color: var(--ink);
+        box-shadow: var(--shadow);
+        max-height: min(320px, 55dvh);
+        overflow: auto;
+    }
+    :is(.automation-choice, .settings-card select) option { padding: 6px 8px; border-radius: 6px; font-size: 12px; }
+    :is(.automation-choice, .settings-card select) option:hover, :is(.automation-choice, .settings-card select) option:focus-visible { background: var(--paper-deep); }
+    :is(.automation-choice, .settings-card select) option:checked { background: var(--mint); color: var(--ink); }
+    :is(.automation-choice, .settings-card select)::picker-icon, :is(.automation-choice, .settings-card select) option::checkmark { color: var(--emerald); }
 }
 .inline { display: flex; gap: 8px; }
 .inline input { flex: 1; }
@@ -3026,10 +3044,32 @@ html.resizing .inspector-resizer::after {
     border-bottom: 1px solid var(--border);
 }
 .inspector-bar-spacer { flex: 1; }
-.inspector-bar .inspector-tabs {
+.inspector-tabs-viewport {
+    position: relative;
     flex: 1;
-    align-items: center;
+    min-width: 0;
 }
+.inspector-tabs-viewport::before,
+.inspector-tabs-viewport::after {
+    content: "";
+    position: absolute;
+    z-index: 1;
+    inset-block: 0;
+    width: 18px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 160ms ease;
+}
+.inspector-tabs-viewport::before {
+    left: 0;
+    background: linear-gradient(to right, var(--paper-deep), transparent);
+}
+.inspector-tabs-viewport::after {
+    right: 0;
+    background: linear-gradient(to left, var(--paper-deep), transparent);
+}
+.inspector-tabs-viewport.clipped-left::before,
+.inspector-tabs-viewport.clipped-right::after { opacity: 1; }
 .inspector-title {
     flex: 1;
     font-size: 11px;
@@ -3046,16 +3086,23 @@ html.resizing .inspector-resizer::after {
     overflow: visible;
 }
 .inspector-tabs {
-    display: flex;
-    align-items: stretch;
-    gap: 4px;
     min-width: 0;
     overflow-x: auto;
     scrollbar-width: none;
 }
+.inspector-tab-track {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    width: max-content;
+    min-width: 100%;
+    min-height: 26px;
+}
 .inspector-tabs::-webkit-scrollbar { display: none; }
 .inspector-tab {
     display: inline-flex;
+    user-select: none;
     align-items: center;
     gap: 5px;
     max-width: 170px;
@@ -3066,6 +3113,29 @@ html.resizing .inspector-resizer::after {
     font-size: 10.5px;
     cursor: pointer;
     flex: none;
+}
+html.sidebar-pointer-reordering,
+html.sidebar-pointer-reordering * {
+    cursor: default !important;
+    user-select: none;
+}
+.inspector-tab-slot { visibility: hidden; }
+.inspector-tab-floating {
+    border-color: var(--border);
+    background: var(--card);
+    color: var(--ink);
+}
+.inspector-tab-floating {
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 38;
+    pointer-events: none;
+    box-shadow: var(--shadow);
+}
+.inspector-tabs-order-move { transition: transform 150ms ease; }
+@media (prefers-reduced-motion: reduce) {
+    .inspector-tabs-order-move { transition: none; }
 }
 .inspector-tab:hover { background: var(--card); color: var(--ink); }
 .inspector-tab.active {
@@ -3594,7 +3664,7 @@ html.resizing .inspector-resizer::after {
     min-height: var(--list-row-height);
     padding: 0 8px;
 }
-.session-item[draggable='true'] { cursor: pointer; }
+.session-item[data-sort-session] { cursor: pointer; }
 .session-title-wrap { flex: 1; min-width: 0; overflow: hidden; }
 .session-title { display: inline-block; white-space: nowrap; font-size: 12.5px; line-height: 1.5; }
 .session-title.marquee {
@@ -3844,21 +3914,48 @@ html.resizing .inspector-resizer::after {
 }
 
 /* 拖动插入位置提示：与侧边栏左右边框齐平 */
-.session-item.drop-before::before,
-.session-item.drop-after::after {
+.sidebar-sort-list,
+.sidebar-sort-list .flat-list,
+.sidebar-sort-list .ws-sessions {
+    position: relative;
+}
+html.sidebar-pointer-reordering .sidebar-sort-list { overflow-anchor: none; }
+[data-sort-workspace],
+[data-sort-session] { user-select: none; }
+.sidebar-sort-slot.session-item,
+.sidebar-sort-slot.ws-group > .ws-head { visibility: hidden; }
+.sidebar-sort-slot::before {
     content: "";
+    visibility: visible;
     position: absolute;
-    /* Sidebar padding (16px) + list padding (12px) on the left, sidebar
-       padding on the right, so the line spans the whole sidebar width. */
-    left: -28px;
-    right: -16px;
+    z-index: 1;
+    top: 0;
+    left: 4px;
+    right: 4px;
     height: 2px;
     border-radius: 1px;
     background: var(--emerald);
     pointer-events: none;
 }
-.session-item.drop-before::before { top: -2px; }
-.session-item.drop-after::after { bottom: -2px; }
+.sidebar-sort-floating {
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 38;
+    display: flex;
+    align-items: center;
+    padding: 0 9px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: var(--card);
+    color: var(--ink);
+    box-shadow: var(--shadow);
+    pointer-events: none;
+}
+.sidebar-order-move { transition: transform 150ms ease; }
+@media (prefers-reduced-motion: reduce) {
+    .sidebar-order-move { transition: none; }
+}
 
 /* 图标按钮只在图标本身上变化 */
 .session-icon:hover { background: transparent; color: var(--ink); }
@@ -3986,6 +4083,8 @@ html.resizing .inspector-resizer::after {
     --inspector-track: 0px;
 }
 .app.inspector-overlay .inspector {
+    /* 覆盖布局按两侧 inset 拉伸，避免标签内容撑大固定定位面板。 */
+    justify-self: stretch;
     position: fixed;
     inset: var(--desktop-titlebar-height, 0px) 0 0 calc(var(--navigation-width) + var(--sidebar-track));
     width: auto;
@@ -4009,6 +4108,9 @@ html.resizing .inspector-resizer::after {
         --sidebar-track: 0px;
         grid-template-columns: var(--navigation-width) minmax(0, 1fr);
         grid-template-rows: minmax(0, min(28dvh, 220px)) minmax(0, 1fr);
+    }
+    .desktop-shell:not(.native-shell) .app.automation-mode {
+        grid-template-rows: minmax(0, min(40dvh, 280px)) minmax(0, 1fr);
     }
     .desktop-shell:not(.native-shell) .app-navigation { grid-row: 1 / span 2; }
     .desktop-shell:not(.native-shell) .sidebar { min-width: 0; padding: 12px; gap: 8px; }
