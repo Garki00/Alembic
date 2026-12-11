@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
 import type { SessionSummary } from '../api/types'
-import { deleteRoleSession, updateRoleSession } from '../api/roles'
+import { deleteRoleSession, getRoleMessages, updateRoleSession } from '../api/roles'
 import { errorMessage } from '../api/client'
+import { downloadConversationMarkdown } from '../lib/conversation-markdown'
 import { relativeTime } from '../lib/time'
 import { useChatStore } from '../stores/chat'
 import { useUiStore } from '../stores/ui'
 import ConfirmDialog from './ConfirmDialog.vue'
+import ExportConversationMenuItem from './ExportConversationMenuItem.vue'
 import FloatingMenu from './FloatingMenu.vue'
 
 const props = defineProps<{ roleId: string; session: SessionSummary; active: boolean }>()
@@ -15,6 +17,35 @@ const emit = defineEmits<{ (event: 'select'): void; (event: 'changed'): void }>(
 const chat = useChatStore()
 const ui = useUiStore()
 const menuOpen = ref(false)
+const exporting = ref(false)
+const menuPoint = ref<{ x: number; y: number } | null>(null)
+
+function openContextMenu(event: MouseEvent): void {
+  if (renaming.value) return
+  event.preventDefault()
+  menuPoint.value = { x: event.clientX, y: event.clientY }
+  menuOpen.value = true
+}
+
+function toggleMoreMenu(): void {
+  menuPoint.value = null
+  menuOpen.value = !menuOpen.value
+}
+
+async function exportMarkdown(): Promise<void> {
+  if (exporting.value) return
+  exporting.value = true
+  menuOpen.value = false
+  const name = title.value
+  try {
+    const data = await getRoleMessages(props.roleId, props.session.id)
+    downloadConversationMarkdown(name, data.messages)
+  } catch (error) {
+    ui.showToast(errorMessage(error), true)
+  } finally {
+    exporting.value = false
+  }
+}
 const renaming = ref(false)
 const renameValue = ref('')
 const renameInput = ref<HTMLInputElement | null>(null)
@@ -90,6 +121,7 @@ async function confirmRemove(): Promise<void> {
     tabindex="0"
     :aria-current="active ? 'page' : undefined"
     @click="onClick"
+    @contextmenu="openContextMenu"
     @keydown.enter.prevent="onClick"
   >
     <input
@@ -114,7 +146,7 @@ async function confirmRemove(): Promise<void> {
         type="button"
         class="session-icon"
         title="更多"
-        @click.stop="menuOpen = !menuOpen"
+        @click.stop="toggleMoreMenu"
       >
         <svg viewBox="0 0 16 16" aria-hidden="true">
           <circle cx="8" cy="3.2" r="1.2" fill="currentColor" />
@@ -124,7 +156,8 @@ async function confirmRemove(): Promise<void> {
       </button>
     </span>
 
-    <FloatingMenu :open="menuOpen" :anchor="moreButton" :height="136" @close="menuOpen = false">
+    <FloatingMenu :open="menuOpen" :anchor="moreButton" :point="menuPoint" :height="166" @close="menuOpen = false">
+      <ExportConversationMenuItem :busy="exporting" @export="exportMarkdown" />
       <button type="button" class="session-menu-item" @click="togglePin">
         <svg class="menu-icon" viewBox="0 0 16 16" aria-hidden="true">
           <path

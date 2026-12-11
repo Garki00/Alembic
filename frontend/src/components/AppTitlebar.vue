@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
+import PanelToggle from './PanelToggle.vue'
 import AboutDialog from './AboutDialog.vue'
 import type { DesktopInfo } from '../types/desktop'
+
+defineProps<{ sidebarOpen: boolean }>()
+const emit = defineEmits<{ toggleSidebar: [] }>()
 
 const api = window.alembic
 const isDesktop = Boolean(api)
@@ -49,6 +53,14 @@ onBeforeUnmount(() => {
 <template>
   <header v-if="isDesktop" class="app-titlebar" @dblclick="toggleMaximize">
     <div class="titlebar-left">
+      <PanelToggle
+        class="titlebar-sidebar"
+        side="left"
+        :open="sidebarOpen"
+        aria-controls="sidebar"
+        @toggle="emit('toggleSidebar')"
+        @dblclick.stop
+      />
       <button type="button" class="titlebar-about" @click="aboutOpen = true" @dblclick.stop>关于</button>
     </div>
     <div class="titlebar-controls">
@@ -96,7 +108,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   height: 38px;
-  padding: 0 8px 0 16px;
+  padding: 0 8px;
   border-bottom: 1px solid var(--border);
   background: var(--paper-deep);
   user-select: none;
@@ -106,6 +118,11 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   min-width: 0;
+}
+
+.titlebar-sidebar {
+  -webkit-app-region: no-drag;
+  margin-right: 4px;
 }
 
 .titlebar-about {

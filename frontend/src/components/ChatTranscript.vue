@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { errorMessage } from '../api/client'
 import AssistantMessage from './AssistantMessage.vue'
 import CompactionNotice from './CompactionNotice.vue'
 import RoleMessage from './RoleMessage.vue'
+import TurnTimeline from './TurnTimeline.vue'
 import UserMessage from './UserMessage.vue'
 import WelcomePanel from './WelcomePanel.vue'
 import { useChatStore } from '../stores/chat'
@@ -17,6 +18,41 @@ const ui = useUiStore()
 const workspace = useWorkspaceStore()
 const scroller = ref<HTMLElement | null>(null)
 const branching = ref(false)
+
+function excerpt(text: string): string {
+  const compact = text.replace(/\s+/g, ' ').trim()
+  return compact.length > 100 ? `${compact.slice(0, 100)}…` : compact
+}
+
+const timeline = computed(() => {
+  const points: { id: string; summary: string; reply?: string }[] = []
+  let question: (typeof points)[number] | undefined
+  for (const turn of chat.messages) {
+    if (turn.kind === 'user') {
+      question = {
+        id: turn.id,
+        summary: excerpt(turn.content) || excerpt(turn.attachments?.map(item => item.name).join('、') || '') || '用户消息',
+      }
+      points.push(question)
+    } else if (turn.kind === 'assistant') {
+      const reply = excerpt(turn.content) || (turn.error ? '回复未完成' : '')
+      if (question) question.reply = reply
+      else points.push({ id: turn.id, summary: reply || '代理续跑' })
+      question = undefined
+    }
+  }
+  return points
+})
+
+function jumpToTurn(id: string): void {
+  const element = scroller.value
+  const target = element?.querySelector(`[data-turn-id="${CSS.escape(id)}"]`)
+  if (!element || !target) return
+  element.scrollTo({
+    top: element.scrollTop + target.getBoundingClientRect().top - element.getBoundingClientRect().top - 16,
+    behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+  })
+}
 
 function resumeReply(recoveryId?: string): void {
   if (!chat.sessionId || !recoveryId || !workspace.activeModel || chat.busy) return
@@ -72,32 +108,49 @@ onMounted(() => { void nextTick(() => scrollToBottom(true)) })
 </script>
 
 <template>
-  <section ref="scroller" class="transcript" :class="{ 'role-transcript': ui.roleMode }" aria-live="polite">
-    <WelcomePanel v-if="!chat.messages.length && !ui.roleMode" />
-    <template v-for="turn in chat.messages" :key="turn.id">
-      <UserMessage
-        v-if="turn.kind === 'user'"
-        :content="turn.content"
-        :attachments="turn.attachments"
-        :created-at="turn.createdAt"
-      />
-      <RoleMessage
-        v-else-if="turn.kind === 'assistant' && ui.roleMode"
-        :turn="turn"
-        :role="roles.roleById(ui.activeRoleId) || null"
-      />
-      <AssistantMessage
-        v-else-if="turn.kind === 'assistant'"
-        :turn="turn"
-        :can-branch="Boolean(chat.sessionId)"
-        :branching="branching"
-        :can-recover="Boolean(chat.sessionId && turn === chat.recoverableTurn)"
-        :recovery-disabled="chat.busy || !workspace.activeModel"
-        @branch="branchFrom(turn.branchThrough)"
-        @recover="resumeReply(turn.recoveryId)"
-      />
-      <CompactionNotice v-else-if="turn.kind === 'compaction'" :turn="turn" />
-      <div v-else class="system-note">{{ turn.text }}</div>
-    </template>
-  </section>
+  <div class="transcript-pane">
+    <section ref="scroller" class="transcript" :class="{ 'role-transcript': ui.roleMode }" aria-live="polite">
+      <WelcomePanel v-if="!chat.messages.length && !ui.roleMode" />
+      <template v-for="turn in chat.messages" :key="turn.id">
+        <UserMessage
+          v-if="turn.kind === 'user'"
+          :data-turn-id="turn.id"
+          :content="turn.content"
+          :attachments="turn.attachments"
+          :created-at="turn.createdAt"
+        />
+        <RoleMessage
+          v-else-if="turn.kind === 'assistant' && ui.roleMode"
+          :data-turn-id="turn.id"
+          :turn="turn"
+          :role="roles.roleById(ui.activeRoleId) || null"
+        />
+        <AssistantMessage
+          v-else-if="turn.kind === 'assistant'"
+          :data-turn-id="turn.id"
+          :turn="turn"
+          :can-branch="Boolean(chat.sessionId)"
+          :branching="branching"
+          :can-recover="Boolean(chat.sessionId && turn === chat.recoverableTurn)"
+          :recovery-disabled="chat.busy || !workspace.activeModel"
+          @branch="branchFrom(turn.branchThrough)"
+          @recover="resumeReply(turn.recoveryId)"
+        />
+        <CompactionNotice v-else-if="turn.kind === 'compaction'" :turn="turn" />
+        <div v-else class="system-note">{{ turn.text }}</div>
+      </template>
+    </section>
+    <TurnTimeline v-if="timeline.length" :key="chat.sessionId || ''" :points="timeline" @jump="jumpToTurn" />
+  </div>
 </template>
+
+<style scoped>
+.transcript-pane {
+  position: relative;
+  grid-row: 2;
+  grid-column: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.transcript { height: 100%; }
+</style>

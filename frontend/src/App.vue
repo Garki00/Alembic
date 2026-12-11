@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import AppNavigation from './components/AppNavigation.vue'
 import AppSidebar from './components/AppSidebar.vue'
 import AppTitlebar from './components/AppTitlebar.vue'
 import ChatComposer from './components/ChatComposer.vue'
@@ -40,21 +41,28 @@ let dockObserver: ResizeObserver | null = null
 let stopSystemThemeWatch: (() => void) | null = null
 
 const MIN_CHAT_WIDTH = 560
+const NAVIGATION_WIDTH = 48
+const isDesktop = Boolean(window.alembic)
+const narrowLayout = window.matchMedia('(max-width: 960px)')
+const stackedWebLayout = window.matchMedia('(max-width: 700px)')
+const sidebarFloats = ref(narrowLayout.matches)
 let layoutFrame = 0
+
+function toggleSidebar(): void {
+  if (sidebarFloats.value) ui.sidebarOpen = !ui.sidebarOpen
+  else ui.toggleSidebarCollapsed()
+}
 
 /** Keep the conversation column readable when both panels are resized. */
 function clampLayout(): void {
-  const viewport = window.innerWidth || document.documentElement.clientWidth
-  if (!viewport) return
-
-  // Below 960px the left sidebar floats over the conversation instead of
-  // taking a grid column, so only the docked sidebar consumes layout width.
-  const sidebarFloats = window.matchMedia('(max-width: 960px)').matches
-  let sidebarWidth = ui.sidebarCollapsed || sidebarFloats ? 0 : ui.sidebarWidth
+  const viewport = (window.innerWidth || document.documentElement.clientWidth) - NAVIGATION_WIDTH
+  sidebarFloats.value = narrowLayout.matches
+  const sidebarInGrid = isDesktop ? !sidebarFloats.value && !ui.sidebarCollapsed : !stackedWebLayout.matches
+  const sidebarWidth = sidebarInGrid ? ui.sidebarWidth : 0
   const available = viewport - sidebarWidth
   const inspectorMin = inspector.open ? inspector.activeMinWidth : 0
   inspectorOverlay.value = inspector.open && available < MIN_CHAT_WIDTH + inspectorMin
-  if (inspectorOverlay.value) return
+  if (inspectorOverlay.value || (!isDesktop && stackedWebLayout.matches)) return
 
   let inspectorWidth = inspector.open ? inspector.width : 0
   let overflow = sidebarWidth + inspectorWidth + MIN_CHAT_WIDTH - viewport
@@ -69,19 +77,18 @@ function clampLayout(): void {
     }
   }
 
-  if (overflow > 0 && !ui.sidebarCollapsed && !sidebarFloats) {
+  if (overflow > 0 && sidebarInGrid) {
     const target = Math.max(SIDEBAR_MIN, sidebarWidth - overflow)
     if (target !== sidebarWidth) {
       ui.setSidebarWidth(target)
       overflow -= sidebarWidth - target
-      sidebarWidth = target
     }
   }
 
   if (overflow <= 0) return
   if (inspector.open) {
     inspector.hide()
-  } else if (!ui.sidebarCollapsed) {
+  } else if (isDesktop && sidebarInGrid) {
     ui.sidebarCollapsed = true
   }
 }
@@ -235,51 +242,57 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="desktop-shell">
-    <AppTitlebar />
+  <div class="desktop-shell" :class="{ 'native-shell': isDesktop }">
+    <AppTitlebar
+      :sidebar-open="sidebarFloats ? ui.sidebarOpen : !ui.sidebarCollapsed"
+      @toggle-sidebar="toggleSidebar"
+    />
     <div
       class="app"
       :class="{
-        'sidebar-open': ui.sidebarOpen,
-        'sidebar-collapsed': ui.sidebarCollapsed,
+        'sidebar-open': isDesktop && sidebarFloats && ui.sidebarOpen,
+        'sidebar-collapsed': isDesktop && !sidebarFloats && ui.sidebarCollapsed,
         'inspector-open': inspector.open,
         'inspector-overlay': inspectorOverlay,
         'role-mode': ui.roleMode,
       }"
       :style="{
+        '--navigation-width': `${NAVIGATION_WIDTH}px`,
         '--sidebar-width': `${ui.sidebarWidth}px`,
         '--inspector-width': `${inspector.width}px`,
       }"
     >
-    <AppSidebar />
-    <PanelToggle
-      class="sidebar-toggle"
-      side="left"
-      :open="!ui.sidebarCollapsed"
-      @toggle="ui.toggleSidebarCollapsed()"
-    />
-    <main ref="mainEl" class="main">
-      <ChatTopbar />
-      <ProcessPanel v-if="processes.panelOpen && !ui.roleMode" />
-      <SubagentPanel v-if="subagents.panelOpen && !ui.roleMode" />
-      <ChatTranscript />
-      <div ref="composerDock" class="composer-dock">
-        <TodoPanel v-if="chat.todos.length && !ui.roleMode" :items="chat.todos" />
-        <ChatComposer />
-      </div>
-    </main>
-    <Transition name="pane">
-      <InspectorSidebar v-if="inspector.open && !ui.roleMode" />
-    </Transition>
+      <AppNavigation />
+      <AppSidebar :inert="isDesktop && (sidebarFloats ? !ui.sidebarOpen : ui.sidebarCollapsed)" />
+      <PanelToggle
+        v-if="!ui.roleMode"
+        class="inspector-toggle"
+        side="right"
+        :open="inspector.open"
+        :aria-controls="inspector.open ? 'inspector' : undefined"
+        @toggle="inspector.toggle()"
+      />
+      <main ref="mainEl" class="main">
+        <ChatTopbar />
+        <ProcessPanel v-if="processes.panelOpen && !ui.roleMode" />
+        <SubagentPanel v-if="subagents.panelOpen && !ui.roleMode" />
+        <ChatTranscript />
+        <div ref="composerDock" class="composer-dock">
+          <TodoPanel v-if="chat.todos.length && !ui.roleMode" :items="chat.todos" />
+          <ChatComposer />
+        </div>
+      </main>
+      <Transition name="pane">
+        <InspectorSidebar v-if="inspector.open && !ui.roleMode" />
+      </Transition>
+      <div
+        v-if="isDesktop && sidebarFloats && ui.sidebarOpen"
+        class="sidebar-backdrop"
+        aria-hidden="true"
+        @click="ui.sidebarOpen = false"
+      ></div>
     </div>
   </div>
-
-  <div
-    v-if="ui.sidebarOpen"
-    class="sidebar-backdrop"
-    aria-hidden="true"
-    @click="ui.sidebarOpen = false"
-  ></div>
 
   <div v-if="bootError" class="boot-error">
     <span>{{ bootError }}</span>

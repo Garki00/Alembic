@@ -67,8 +67,11 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .app {
     --sidebar-track: max(220px, var(--sidebar-width, 272px));
     --inspector-track: 0px;
+    --inspector-toggle-offset: 14px;
+    --inspector-toggle-width: 30px;
+    --inspector-toolbar-end: calc(var(--inspector-toggle-offset) + var(--inspector-toggle-width) + 8px);
     display: grid;
-    grid-template-columns: var(--sidebar-track) minmax(560px, 1fr) var(--inspector-track);
+    grid-template-columns: var(--navigation-width) var(--sidebar-track) minmax(0, 1fr) var(--inspector-track);
     height: 100dvh;
     overflow: hidden;
     transition: grid-template-columns 300ms cubic-bezier(0.4, 0, 0.2, 1);
@@ -76,7 +79,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .app.inspector-open { --inspector-track: max(300px, var(--inspector-width, 380px)); }
 .app.sidebar-collapsed { --sidebar-track: 0px; }
 
-/* Desktop shell: the custom titlebar sits above the three-column app. */
+/* Desktop shell: the custom titlebar sits above the app. */
 #app { height: 100%; }
 .desktop-shell {
     display: flex;
@@ -110,6 +113,7 @@ html.resizing body { user-select: none; cursor: col-resize; }
 .app.sidebar-collapsed .sidebar {
     opacity: 0;
     pointer-events: none;
+    padding-inline: 0;
     border-right-color: transparent;
     min-width: 0;
 }
@@ -200,9 +204,37 @@ html.resizing .inspector-resizer::after {
 }
 .new-chat-btn:active { transform: translateY(1px); }
 
-/* 工作模式 / 角色模式切换 */
+/* 应用导航 */
+.app-navigation {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    min-height: 0;
+    padding: 16px 0 12px;
+    border-right: 1px solid var(--border);
+    background: var(--paper-deep);
+    overflow-y: auto;
+}
+.navigation-settings { margin-top: auto; }
+.navigation-dialog {
+    max-width: calc(100% - 32px);
+    padding: 20px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--card);
+    color: var(--ink);
+    box-shadow: var(--shadow);
+}
+.navigation-dialog::backdrop { background: color-mix(in srgb, var(--ink) 28%, transparent); }
+.navigation-dialog h2 { margin: 0; font-size: 16px; }
+.navigation-dialog p { margin: 10px 0 16px; color: var(--muted); font-size: 13px; }
+.navigation-dialog form { text-align: right; }
+
+/* 聊天模式 / 角色模式切换 */
 .app-mode-switch {
     display: flex;
+    flex-direction: column;
     gap: 2px;
     padding: 2px;
     border: 1px solid var(--border);
@@ -211,7 +243,7 @@ html.resizing .inspector-resizer::after {
     flex: none;
 }
 .app-mode-switch button {
-    flex: 1;
+    width: 27px;
     height: 27px;
     display: inline-flex;
     align-items: center;
@@ -222,6 +254,7 @@ html.resizing .inspector-resizer::after {
     background: transparent;
     color: var(--soft);
 }
+.app-mode-switch button:hover { color: var(--ink); }
 .app-mode-switch button.active { background: var(--card); color: var(--emerald); box-shadow: 0 0 0 1px var(--border); }
 .app-mode-switch svg { width: 15px; height: 15px; }
 
@@ -392,19 +425,11 @@ html.resizing .inspector-resizer::after {
 }
 .session-item:hover .session-del, .session-item.active .session-del { opacity: 1; }
 .session-del:hover { color: var(--danger); }
-.brand-action {
-    margin-left: auto;
-    width: 30px;
-    height: 30px;
-    border-radius: 6px;
-    font-size: 14px;
-}
-
 /* ---------- 主区 ---------- */
 .main {
     display: grid;
     grid-template-rows: auto minmax(0, 1fr);
-    min-width: 560px;
+    min-width: 0;
     min-height: 0;
     background: var(--paper);
     position: relative;
@@ -419,11 +444,8 @@ html.resizing .inspector-resizer::after {
     min-height: 64px;
     padding: 0 26px;
     border-bottom: 1px solid var(--border);
-    transition: padding-left 300ms cubic-bezier(0.4, 0, 0.2, 1);
 }
-.app.sidebar-collapsed .topbar { padding-left: 66px; }
-.menu-btn { display: none; }
-.topbar .menu-btn { display: none; }
+.app:not(.role-mode):not(.inspector-open) .topbar { padding-right: var(--inspector-toolbar-end); }
 .topbar-title {
     font-size: 12px;
     color: var(--muted);
@@ -458,20 +480,13 @@ html.resizing .inspector-resizer::after {
 }
 .panel-toggle-left:not(.active) .panel-toggle-arrow { transform: rotate(180deg); }
 .panel-toggle-right.active .panel-toggle-arrow { transform: rotate(180deg); }
-.sidebar-toggle {
+.inspector-toggle {
     position: fixed;
-    top: calc(20px + var(--desktop-titlebar-height, 0px));
-    left: calc(var(--sidebar-width, 272px) - 46px);
+    top: calc(var(--desktop-titlebar-height, 0px) + 17px);
+    right: var(--inspector-toggle-offset);
     z-index: 35;
-    transition:
-        left 300ms cubic-bezier(0.4, 0, 0.2, 1),
-        border-color 160ms ease,
-        background 160ms ease,
-        color 160ms ease;
+    width: var(--inspector-toggle-width);
 }
-.app.sidebar-collapsed .sidebar-toggle { left: 26px; }
-html.resizing .sidebar-toggle { transition: none; }
-.topbar-inspector { margin-left: 8px; }
 .process-entry {
     flex: none;
     margin-left: auto;
@@ -490,7 +505,6 @@ html.resizing .sidebar-toggle { transition: none; }
     background: var(--card);
     color: var(--ink);
 }
-.process-entry + .topbar-inspector { margin-left: 8px; }
 
 /* ---------- 后台任务面板 ---------- */
 .process-panel {
@@ -2505,33 +2519,32 @@ html.resizing .sidebar-toggle { transition: none; }
 .boot-error .btn-mini { flex: none; }
 
 @media (max-width: 960px) {
-    .app { grid-template-columns: 1fr; }
-    .sidebar {
+    .native-shell .app { --sidebar-track: 0px; }
+    .native-shell .sidebar {
         position: fixed;
-        inset: 0 auto 0 0;
-        z-index: 30;
-        width: min(var(--sidebar-width, 300px), 86vw);
-        transform: translateX(-100%);
-        transition: transform 200ms ease;
+        inset: var(--desktop-titlebar-height, 0px) auto 0 var(--navigation-width);
+        z-index: 34;
+        width: min(var(--sidebar-width, 300px), calc(100vw - var(--navigation-width) - 24px));
+        visibility: hidden;
+        opacity: 0;
+        pointer-events: none;
+        transform: translateX(-12px);
+        transition: transform 200ms ease, opacity 200ms ease, visibility 200ms;
         box-shadow: var(--shadow);
     }
-    .app.sidebar-open .sidebar { transform: translateX(0); }
-    .app.sidebar-collapsed .sidebar {
+    .native-shell .app.sidebar-open .sidebar {
+        visibility: visible;
         opacity: 1;
         pointer-events: auto;
-        border-right-color: var(--border);
+        transform: translateX(0);
     }
-    .sidebar-toggle { display: none; }
-    .app.sidebar-collapsed .topbar { padding-left: 14px; }
     .sidebar-backdrop {
-        display: block;
         position: fixed;
-        inset: 0;
-        z-index: 20;
-        background: rgba(76, 85, 73, 0.28);
+        inset: var(--desktop-titlebar-height, 0px) 0 0 var(--navigation-width);
+        z-index: 33;
+        background: color-mix(in srgb, var(--ink) 28%, transparent);
     }
-    .menu-btn { display: inline-grid; }
-    .topbar .menu-btn { display: inline-grid; }
+    .native-shell .sidebar-resizer { display: none; }
     .topbar { padding: 0 14px; gap: 10px; }
     .composer { --composer-gutter: 16px; padding: 12px var(--composer-gutter) 16px; }
     .message { width: min(780px, calc(100% - 32px)); padding: 0 11px; }
@@ -2971,19 +2984,22 @@ html.resizing .sidebar-toggle { transition: none; }
 /* ---------- 右侧边栏 ---------- */
 .pane-enter-active,
 .pane-leave-active {
-    transition: opacity 220ms ease, transform 280ms cubic-bezier(0.4, 0, 0.2, 1);
+    transition: opacity 220ms ease;
 }
 .pane-enter-from,
-.pane-leave-to { opacity: 0; transform: translateX(28px); }
-.pane-leave-active {
+.pane-leave-to { opacity: 0; }
+.inspector.pane-leave-active {
     position: fixed;
-    top: 0;
+    top: var(--desktop-titlebar-height, 0px);
     right: 0;
     bottom: 0;
     width: var(--inspector-width, 380px);
     z-index: 25;
 }
 .inspector {
+    /* 网格列宽过渡时仍贴住右缘，避免新建标签按钮滑入固定开关。 */
+    justify-self: end;
+    width: max(300px, var(--inspector-width, 380px));
     display: flex;
     flex-direction: column;
     min-width: 300px;
@@ -3006,7 +3022,7 @@ html.resizing .sidebar-toggle { transition: none; }
     align-items: center;
     gap: 4px;
     min-height: 64px;
-    padding: 0 8px 0 10px;
+    padding: 0 var(--inspector-toolbar-end) 0 10px;
     border-bottom: 1px solid var(--border);
 }
 .inspector-bar-spacer { flex: 1; }
@@ -3014,24 +3030,12 @@ html.resizing .sidebar-toggle { transition: none; }
     flex: 1;
     align-items: center;
 }
-.inspector-bar .inspector-close {
-    align-self: center;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 26px;
-    height: 26px;
-    padding: 0;
-    font-size: 16px;
-    line-height: 1;
-}
 .inspector-title {
     flex: 1;
     font-size: 11px;
     letter-spacing: 0.12em;
     color: var(--muted);
 }
-.inspector-close { flex: none; }
 .inspector-tabbar {
     display: flex;
     align-items: stretch;
@@ -3086,7 +3090,7 @@ html.resizing .sidebar-toggle { transition: none; }
 }
 .inspector-tab-close:hover { background: var(--paper-deep); color: var(--ink); }
 .inspector-add { position: relative; flex: none; display: flex; align-items: center; }
-.inspector-add-btn { width: 26px; height: 26px; font-size: 17px; }
+.inspector-add-btn { width: 24px; height: 24px; }
 .inspector-add-menu {
     position: absolute;
     top: calc(100% + 4px);
@@ -3930,7 +3934,6 @@ html.resizing .sidebar-toggle { transition: none; }
 
 /* ---------- 子代理 ---------- */
 .subagent-entry { margin-left: 6px; }
-.subagent-entry + .topbar-inspector { margin-left: 8px; }
 
 .subagent-panel .process-command {
     font-family: inherit;
@@ -3980,12 +3983,13 @@ html.resizing .sidebar-toggle { transition: none; }
 /* 主对话区放不下最小宽度对话列与右侧栏时（560px + 侧栏最小宽度），右侧栏
    改为覆盖主对话区；仍有空间时保持网格挤压。类名由 App.vue 按实际可用宽度切换。 */
 .app.inspector-overlay.inspector-open {
-    grid-template-columns: var(--sidebar-track) minmax(0, 1fr);
+    --inspector-track: 0px;
 }
 .app.inspector-overlay .inspector {
     position: fixed;
-    inset: var(--desktop-titlebar-height, 0px) 0 0 var(--sidebar-track);
+    inset: var(--desktop-titlebar-height, 0px) 0 0 calc(var(--navigation-width) + var(--sidebar-track));
     width: auto;
+    min-width: 0;
     max-width: none;
     z-index: 30;
     box-shadow: var(--shadow);
@@ -3995,19 +3999,27 @@ html.resizing .sidebar-toggle { transition: none; }
 }
 
 @media (max-width: 960px) {
-    /* 左侧栏在该宽度下浮动，主对话区独占整行；空间仍够时右侧栏仍参与网格。 */
-    .app.inspector-open:not(.inspector-overlay) {
-        grid-template-columns: minmax(560px, 1fr) var(--inspector-track);
+    .native-shell .app {
+        grid-template-columns: var(--navigation-width) minmax(0, 1fr) var(--inspector-track);
     }
-    .app.inspector-overlay.inspector-open {
-        grid-template-columns: 1fr;
+}
+
+@media (max-width: 700px) {
+    .desktop-shell:not(.native-shell) .app {
+        --sidebar-track: 0px;
+        grid-template-columns: var(--navigation-width) minmax(0, 1fr);
+        grid-template-rows: minmax(0, min(28dvh, 220px)) minmax(0, 1fr);
     }
-    .app.inspector-overlay .inspector {
-        left: 0;
+    .desktop-shell:not(.native-shell) .app-navigation { grid-row: 1 / span 2; }
+    .desktop-shell:not(.native-shell) .sidebar { min-width: 0; padding: 12px; gap: 8px; }
+    .desktop-shell:not(.native-shell) .sidebar-resizer { display: none; }
+    .desktop-shell:not(.native-shell) .main { grid-column: 2; }
+    .desktop-shell:not(.native-shell) .inspector-toggle {
+        background: var(--paper-deep);
+        border-color: var(--border);
     }
-    .app.inspector-overlay .sidebar-resizer {
-        display: none;
-    }
+    .desktop-shell:not(.native-shell) .sidebar .brand { padding-right: var(--inspector-toolbar-end); }
+    .desktop-shell:not(.native-shell) .process-entry { padding-inline: 4px; }
 }
 
 /* ---------- 生成图片 ---------- */

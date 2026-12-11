@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
-import type { SessionSummary } from '../api/types'
-import { errorMessage } from '../api/client'
+import type { HistoryData, SessionSummary } from '../api/types'
+import { api, errorMessage } from '../api/client'
+import { downloadConversationMarkdown } from '../lib/conversation-markdown'
 import { relativeTime } from '../lib/time'
 import { useChatStore, type SessionStatus } from '../stores/chat'
 import { useUiStore } from '../stores/ui'
 import { useWorkspaceStore } from '../stores/workspace'
 import ConfirmDialog from './ConfirmDialog.vue'
+import ExportConversationMenuItem from './ExportConversationMenuItem.vue'
 import FloatingMenu from './FloatingMenu.vue'
 
 const props = defineProps<{
@@ -49,6 +51,20 @@ const statusTitle = computed(() => {
 })
 
 const menuOpen = ref(false)
+const exporting = ref(false)
+const menuPoint = ref<{ x: number; y: number } | null>(null)
+
+function openContextMenu(event: MouseEvent): void {
+  if (renaming.value) return
+  event.preventDefault()
+  menuPoint.value = { x: event.clientX, y: event.clientY }
+  menuOpen.value = true
+}
+
+function toggleMoreMenu(): void {
+  menuPoint.value = null
+  menuOpen.value = !menuOpen.value
+}
 const confirming = ref(false)
 const renaming = ref(false)
 const renameValue = ref('')
@@ -127,6 +143,21 @@ async function patch(payload: { title?: string; pinned?: boolean; archived?: boo
     await store.updateSession(props.session.id, payload)
   } catch (error) {
     ui.showToast(errorMessage(error), true)
+  }
+}
+
+async function exportMarkdown(): Promise<void> {
+  if (exporting.value) return
+  exporting.value = true
+  menuOpen.value = false
+  const name = title.value
+  try {
+    const data = await api<HistoryData>(`/api/sessions/${encodeURIComponent(props.session.id)}/messages`)
+    downloadConversationMarkdown(name, data.messages)
+  } catch (error) {
+    ui.showToast(errorMessage(error), true)
+  } finally {
+    exporting.value = false
   }
 }
 
@@ -221,6 +252,7 @@ onBeforeUnmount(() => window.clearTimeout(marqueeTimer))
     :aria-current="active ? 'page' : undefined"
     :draggable="draggable && !archived"
     @click="onClick"
+    @contextmenu="openContextMenu"
     @keydown.enter.prevent="onClick"
     @mouseenter="onEnter"
     @mouseleave="onLeave"
@@ -305,7 +337,7 @@ onBeforeUnmount(() => window.clearTimeout(marqueeTimer))
         type="button"
         class="session-icon"
         title="更多"
-        @click.stop="menuOpen = !menuOpen"
+        @click.stop="toggleMoreMenu"
       >
         <svg viewBox="0 0 16 16" aria-hidden="true">
           <circle cx="8" cy="3.2" r="1.2" fill="currentColor" />
@@ -318,9 +350,11 @@ onBeforeUnmount(() => window.clearTimeout(marqueeTimer))
     <FloatingMenu
       :open="menuOpen"
       :anchor="moreButton"
-      :height="archived ? 96 : 196"
+      :point="menuPoint"
+      :height="archived ? 126 : 226"
       @close="menuOpen = false"
     >
+      <ExportConversationMenuItem :busy="exporting" @export="exportMarkdown" />
       <template v-if="!archived">
         <button type="button" class="session-menu-item" @click="togglePin">
           <svg class="menu-icon" viewBox="0 0 16 16" aria-hidden="true">

@@ -39,6 +39,19 @@ const chat = useChatStore()
 const ui = useUiStore()
 
 const menuOpen = ref(false)
+const menuPoint = ref<{ x: number; y: number } | null>(null)
+
+function openContextMenu(event: MouseEvent): void {
+  if (renaming.value) return
+  event.preventDefault()
+  menuPoint.value = { x: event.clientX, y: event.clientY }
+  menuOpen.value = true
+}
+
+function toggleMoreMenu(): void {
+  menuPoint.value = null
+  menuOpen.value = !menuOpen.value
+}
 const confirming = ref(false)
 const moreButton = ref<HTMLButtonElement | null>(null)
 const renaming = ref(false)
@@ -172,6 +185,7 @@ function onWorkspaceDragEnd(): void {
       class="ws-head"
       :draggable="!renaming"
       @click="onHeadClick"
+      @contextmenu="openContextMenu"
       @dragstart="onWorkspaceDragStart"
       @dragover="onWorkspaceDragOver"
       @dragend="onWorkspaceDragEnd"
@@ -207,13 +221,13 @@ function onWorkspaceDragEnd(): void {
         class="ws-action"
         title="更多"
         draggable="false"
-        @click.stop="menuOpen = !menuOpen"
+        @click.stop="toggleMoreMenu"
       >
         ⋯
       </button>
     </div>
 
-    <FloatingMenu :open="menuOpen" :anchor="moreButton" :height="96" @close="menuOpen = false">
+    <FloatingMenu :open="menuOpen" :anchor="moreButton" :point="menuPoint" :height="96" @close="menuOpen = false">
       <button type="button" class="ws-menu-item" @click="startRename">重命名</button>
       <button type="button" class="ws-menu-item danger" @click="removeWorkspace">删除</button>
     </FloatingMenu>

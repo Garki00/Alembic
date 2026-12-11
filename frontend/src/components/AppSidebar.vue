@@ -4,7 +4,6 @@ import type { SessionSummary, WorkspaceInfo } from '../api/types'
 import { errorMessage } from '../api/client'
 import { beginResize } from '../lib/resize'
 import { useChatStore } from '../stores/chat'
-import { useInspectorStore } from '../stores/inspector'
 import { useUiStore } from '../stores/ui'
 import { useWorkspaceStore } from '../stores/workspace'
 import { useRolesStore } from '../stores/roles'
@@ -18,7 +17,6 @@ const ui = useUiStore()
 const workspace = useWorkspaceStore()
 const chat = useChatStore()
 const roles = useRolesStore()
-const inspector = useInspectorStore()
 
 const viewMenuOpen = ref(false)
 const searchInput = ref<HTMLInputElement | null>(null)
@@ -31,7 +29,10 @@ const workspaceDropBefore = ref(true)
 const toolbar = ref<HTMLElement | null>(null)
 
 function onResize(event: PointerEvent): void {
-  beginResize('left', event, (width) => ui.setSidebarWidth(width))
+  const sidebar = (event.currentTarget as HTMLElement).parentElement
+  if (!sidebar) return
+  const left = sidebar.getBoundingClientRect().left
+  beginResize('left', event, (width) => ui.setSidebarWidth(width - left))
 }
 
 function byTime(a: SessionSummary, b: SessionSummary): number {
@@ -159,52 +160,6 @@ function newChat(): void {
   chat.startDraft(target)
   ui.sidebarOpen = false
   ui.focusComposer()
-}
-
-async function toggleMode(): Promise<void> {
-  if (ui.roleMode) {
-    ui.roleMode = false
-    ui.activeRoleId = ''
-    const target = workspace.activeWorkspace?.id || ''
-    if (target) chat.startDraft(target)
-    else {
-      chat.sessionId = null
-      chat.resetConversation()
-    }
-    return
-  }
-  await roles.load()
-  const active = ui.activeRoleId ? roles.roleById(ui.activeRoleId) : undefined
-  const roleId = active?.id || roles.roles[0]?.id || ''
-  if (!roleId) {
-    ui.showToast('先在设置中添加角色', true)
-    return
-  }
-  ui.roleMode = true
-  ui.activeRoleId = roleId
-  ui.sidebarCollapsed = false
-  inspector.hide()
-  await roles.refreshAllSessions()
-  let latest: { roleId: string; sessionId: string; updatedAt: string } | undefined
-  for (const role of roles.roles) {
-    for (const session of roles.sessionsOf(role.id)) {
-      const updatedAt = String(session.updated_at || '')
-      if (!latest || updatedAt > latest.updatedAt) {
-        latest = { roleId: role.id, sessionId: session.id, updatedAt }
-      }
-    }
-  }
-  if (latest) {
-    ui.activeRoleId = latest.roleId
-    try {
-      await chat.openRoleSession(latest.roleId, latest.sessionId)
-    } catch (error) {
-      ui.showToast(errorMessage(error), true)
-      chat.startRoleDraft(latest.roleId)
-    }
-  } else {
-    chat.startRoleDraft(roleId)
-  }
 }
 
 function openDraft(): void {
@@ -358,15 +313,6 @@ onBeforeUnmount(() => {
     <div class="brand">
       <SunIcon />
       <span class="brand-text">ALEMBIC</span>
-      <button
-        type="button"
-        class="icon-btn brand-action"
-        title="设置"
-        aria-label="设置"
-        @click="ui.openSettings()"
-      >
-        ⚙
-      </button>
     </div>
 
     <div class="sidebar-inner">
@@ -388,21 +334,6 @@ onBeforeUnmount(() => {
         </svg>
         <span>新对话</span>
       </button>
-
-      <div class="app-mode-switch" role="group" aria-label="工作模式">
-        <button type="button" :class="{ active: !ui.roleMode }" :aria-pressed="!ui.roleMode" title="工作模式" @click="ui.roleMode && toggleMode()">
-          <svg viewBox="0 0 16 16" aria-hidden="true">
-            <rect x="2.4" y="3.4" width="11.2" height="9.2" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.3" />
-            <path d="M2.8 6.2h10.4M5.6 9.2h4.8" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
-          </svg>
-        </button>
-        <button type="button" :class="{ active: ui.roleMode }" :aria-pressed="ui.roleMode" title="角色模式" @click="!ui.roleMode && toggleMode()">
-          <svg viewBox="0 0 16 16" aria-hidden="true">
-            <circle cx="8" cy="5.4" r="2.6" fill="none" stroke="currentColor" stroke-width="1.3" />
-            <path d="M3.4 13.2c.5-2.4 2.3-3.8 4.6-3.8s4.1 1.4 4.6 3.8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
-          </svg>
-        </button>
-      </div>
 
       <div v-if="!ui.roleMode" ref="toolbar" class="ws-toolbar">
         <Transition name="ws-search" mode="out-in">

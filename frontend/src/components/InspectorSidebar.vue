@@ -70,7 +70,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <aside class="inspector" :class="{ 'inspector-file-view': activeTab?.kind === 'file' }">
+  <aside id="inspector" class="inspector" :class="{ 'inspector-file-view': activeTab?.kind === 'file' }">
     <div
       class="inspector-resizer"
       role="separator"
@@ -109,6 +109,8 @@ onBeforeUnmount(() => {
           type="button"
           class="icon-btn inspector-add-btn"
           title="新建标签页"
+          aria-label="新建标签页"
+          :aria-expanded="addOpen"
           @click.stop="addOpen = !addOpen"
         >
           <svg class="icon-plus" viewBox="0 0 16 16" aria-hidden="true">
@@ -126,23 +128,6 @@ onBeforeUnmount(() => {
           <button type="button" @click="chooseBrowser">浏览器</button>
         </div>
       </div>
-      <button
-        type="button"
-        class="icon-btn inspector-close"
-        title="收起侧边栏"
-        aria-label="收起侧边栏"
-        @click="inspector.hide()"
-      >
-        <svg class="icon-close" viewBox="0 0 16 16" aria-hidden="true">
-          <path
-            d="M3.2 3.2 12.8 12.8M12.8 3.2 3.2 12.8"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.5"
-            stroke-linecap="round"
-          />
-        </svg>
-      </button>
     </header>
 
     <div class="inspector-body">
