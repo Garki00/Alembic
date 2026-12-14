@@ -130,6 +130,7 @@ impl ReadTool for ReadFile {
             )
         };
         let total = text::lines(reader, |index, line| {
+            ws.checkpoint()?;
             if index < start || index > last || partial {
                 return Ok(true);
             }

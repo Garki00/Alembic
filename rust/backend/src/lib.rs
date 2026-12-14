@@ -69,3 +69,10 @@ pub fn reply(ws: &Workspace, bytes: &[u8]) -> Value {
         Err(error) => json!({"id":id,"error":error}),
     }
 }
+mod chat;
+pub mod http;
+mod policy;
+mod protocol;
+mod questions;
+pub mod sandbox;
+mod store;

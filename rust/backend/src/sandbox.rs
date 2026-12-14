@@ -1,0 +1,254 @@
+use crate::{Result, ToolError, Workspace};
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, path::PathBuf};
+pub trait Child: Send {
+    fn terminate_tree(&mut self) -> Result<()>;
+}
+pub trait Sandbox: Send + Sync {
+    fn spawn(&self, request: Request) -> Result<Box<dyn Child>>;
+    fn status(&self) -> Value {
+        json!({"ready":false,"backend":"unavailable","platform":std::env::consts::OS,"enforcement":"none","detail":"尚未启用受限进程，命令工具不可用。","reasons":["sandbox_unavailable"]})
+    }
+}
+pub enum Output {
+    Stdout(Vec<u8>),
+    Stderr(Vec<u8>),
+    Exit(i32),
+}
+const LOG_LIMIT: usize = 1024 * 1024;
+#[derive(Default, Debug)]
+pub struct Report {
+    pub code: i32,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub truncated: bool,
+}
+pub struct Running {
+    child: Option<Box<dyn Child>>,
+    rx: tokio::sync::mpsc::Receiver<Output>,
+}
+impl Running {
+    pub fn new(child: Box<dyn Child>, rx: tokio::sync::mpsc::Receiver<Output>) -> Self {
+        Self {
+            child: Some(child),
+            rx,
+        }
+    }
+    pub async fn wait(
+        mut self,
+        cancel: tokio_util::sync::CancellationToken,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<Report> {
+        let mut report = Report::default();
+        let timer = async move {
+            match timeout {
+                Some(d) => tokio::time::sleep(d).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+        tokio::pin!(timer);
+        loop {
+            let event = tokio::select! {
+            biased;
+            _=cancel.cancelled()=>return Err(ToolError::new("cancelled","Process cancelled.")),
+            _=&mut timer=>return Err(ToolError::new("tool_timeout","Process timed out.")),
+            next=self.rx.recv()=>next.ok_or_else(||ToolError::new("process_lost","Process channel closed before exit."))?
+            };
+            let (data, buf) = match event {
+                Output::Stdout(data) => (data, &mut report.stdout),
+                Output::Stderr(data) => (data, &mut report.stderr),
+                Output::Exit(code) => {
+                    self.child.take();
+                    report.code = code;
+                    return Ok(report);
+                }
+            };
+            let n = (LOG_LIMIT - buf.len()).min(data.len());
+            report.truncated |= n < data.len();
+            buf.extend_from_slice(&data[..n]);
+        }
+    }
+}
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take()
+            && child.terminate_tree().is_err()
+        {
+            eprintln!("沙盒进程树终止失败。")
+        }
+    }
+}
+pub struct Unavailable;
+pub fn unavailable() -> ToolError {
+    ToolError::new("sandbox_unavailable", "A verified sandbox is required.")
+}
+impl Sandbox for Unavailable {
+    fn spawn(&self, _request: Request) -> Result<Box<dyn Child>> {
+        Err(unavailable())
+    }
+}
+pub struct Request {
+    pub cwd: PathBuf,
+    pub command: String,
+    pub environment: BTreeMap<String, String>,
+}
+impl Request {
+    pub fn prepare<'a>(
+        ws: &Workspace,
+        cwd: &str,
+        command: &str,
+        env: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Result<Self> {
+        let entry = ws.resolve(cwd)?;
+        if !entry.metadata.is_dir() || command.trim().is_empty() || command.contains('\0') {
+            return Err(ToolError::new(
+                "bad_arguments",
+                "Expected a command and workspace directory.",
+            ));
+        }
+        // 临时目录由沙盒逐任务分配，禁止从父进程继承。这里只保留基础系统和终端变量。
+        let environment = env
+            .into_iter()
+            .filter_map(|(name, value)| {
+                let key = name.to_ascii_uppercase();
+                matches!(
+                    key.as_str(),
+                    "PATH"
+                        | "PATHEXT"
+                        | "COMSPEC"
+                        | "SYSTEMROOT"
+                        | "SYSTEMDRIVE"
+                        | "WINDIR"
+                        | "OS"
+                        | "NUMBER_OF_PROCESSORS"
+                        | "PROCESSOR_ARCHITECTURE"
+                        | "USERPROFILE"
+                        | "HOMEDRIVE"
+                        | "HOMEPATH"
+                        | "HOME"
+                        | "APPDATA"
+                        | "LOCALAPPDATA"
+                        | "PROGRAMDATA"
+                        | "PROGRAMFILES"
+                        | "PROGRAMFILES(X86)"
+                        | "PROGRAMW6432"
+                        | "TERM"
+                        | "LANG"
+                        | "LC_ALL"
+                        | "USERNAME"
+                        | "PYTHONUTF8"
+                        | "PYTHONIOENCODING"
+                )
+                .then(|| (key, value.to_owned()))
+            })
+            .collect();
+        Ok(Self {
+            cwd: entry.path,
+            command: command.to_owned(),
+            environment,
+        })
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Workspace;
+    struct Fake;
+    impl Sandbox for Fake {
+        fn spawn(&self, request: Request) -> Result<Box<dyn Child>> {
+            assert!(request.environment.contains_key("PATH"));
+            assert!(!request.environment.contains_key("ALEMBIC_TOKEN"));
+            assert!(!request.environment.contains_key("OPENAI_API_KEY"));
+            assert!(!request.environment.contains_key("TEMP"));
+            assert_eq!(request.cwd, PathBuf::from("sub"));
+            assert_eq!(request.command, "git status");
+            Ok(Box::new(FakeChild))
+        }
+    }
+    struct FakeChild;
+    impl Child for FakeChild {
+        fn terminate_tree(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+    #[test]
+    fn isolated_process_contract() {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        let ws = Workspace::open(dir.path().into()).unwrap();
+        let prepare = |cwd: &str| {
+            Request::prepare(
+                &ws,
+                cwd,
+                "git status",
+                [
+                    ("PATH", "test"),
+                    ("TEMP", "host"),
+                    ("ALEMBIC_TOKEN", "private"),
+                    ("OPENAI_API_KEY", "key"),
+                ],
+            )
+        };
+        assert!(prepare("../").is_err());
+        let request = prepare("sub").unwrap();
+        assert!(matches!(
+            Unavailable.spawn(request),
+            Err(ToolError {
+                code: "sandbox_unavailable",
+                ..
+            })
+        ));
+        let mut child = Fake.spawn(prepare("sub").unwrap()).unwrap();
+        child.terminate_tree().unwrap();
+    }
+}
+#[cfg(test)]
+mod lifecycle {
+    use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    struct Count(Arc<AtomicUsize>);
+    impl Child for Count {
+        fn terminate_tree(&mut self) -> Result<()> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+    #[tokio::test]
+    async fn termination_and_exit() {
+        let stops = Arc::new(AtomicUsize::default());
+        let create = || {
+            let (tx, rx) = tokio::sync::mpsc::channel(4);
+            (tx, Running::new(Box::new(Count(stops.clone())), rx))
+        };
+        let (_tx, job) = create();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        cancel.cancel();
+        assert_eq!(job.wait(cancel, None).await.unwrap_err().code, "cancelled");
+        let (_tx, job) = create();
+        assert_eq!(
+            job.wait(Default::default(), Some(std::time::Duration::ZERO))
+                .await
+                .unwrap_err()
+                .code,
+            "tool_timeout"
+        );
+        let (tx, job) = create();
+        drop(tx);
+        assert_eq!(
+            job.wait(Default::default(), None).await.unwrap_err().code,
+            "process_lost"
+        );
+        let (tx, job) = create();
+        tx.send(Output::Stdout(vec![65; LOG_LIMIT + 1]))
+            .await
+            .unwrap();
+        tx.send(Output::Exit(0)).await.unwrap();
+        let result = job.wait(Default::default(), None).await.unwrap();
+        assert!(result.truncated);
+        assert_eq!(result.stdout.len(), LOG_LIMIT);
+        assert_eq!(stops.load(Ordering::SeqCst), 3);
+    }
+}

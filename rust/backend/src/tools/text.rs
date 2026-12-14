@@ -9,7 +9,7 @@ fn read_error(_: std::io::Error) -> ToolError {
     ToolError::new("read_failed", "Could not read file data.")
 }
 
-pub(super) fn weight(ch: char) -> usize {
+pub(crate) fn weight(ch: char) -> usize {
     if ('\u{4e00}'..='\u{9fff}').contains(&ch) {
         2
     } else {

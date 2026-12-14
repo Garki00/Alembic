@@ -13,5 +13,16 @@ schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-[dev-dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync"] }
+tokio-util = "0.7"
+tokio-stream = "0.1"
+reqwest = { version = "0.12", features = ["json"] }
+uuid = { version = "1", features = ["v4"] }
 tempfile = "3"
+chrono-tz = "0.10"
+same-file = "1"
+base64 = "0.22"
+futures-util = "0.3"
+sha2 = "0.10"
+serde_yaml_ng = "0.10"

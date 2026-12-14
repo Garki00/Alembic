@@ -14,6 +14,8 @@ pub struct Workspace {
     root: PathBuf,
     original: PathBuf,
     home: PathBuf,
+    cancel: tokio_util::sync::CancellationToken,
+    deadline: Option<std::time::Instant>,
 }
 
 pub(crate) struct Entry {
@@ -67,7 +69,7 @@ fn variable(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn app_home() -> Result<PathBuf> {
+pub(crate) fn app_home() -> Result<PathBuf> {
     let user = || env::home_dir().ok_or_else(config_error);
     let raw = if let Some(path) = variable("ALEMBIC_HOME").or_else(|| variable("SMART_AGENT_HOME"))
     {
@@ -92,6 +94,9 @@ fn app_home() -> Result<PathBuf> {
         .join("Alembic")
     };
     // 用户数据目录可能尚未创建。只解析已有祖先，不为查询创建目录。
+    resolve(raw)
+}
+pub(crate) fn resolve(raw: PathBuf) -> Result<PathBuf> {
     let full = std::path::absolute(raw).map_err(|_| config_error())?;
     for base in full.ancestors() {
         match fs::canonicalize(base) {
@@ -102,6 +107,10 @@ fn app_home() -> Result<PathBuf> {
                     .any(|p| !matches!(p, Component::Normal(_)))
                 {
                     return Err(config_error());
+                }
+                // 当目标是已有文件时，拼接空路径会附加目录分隔符，导致文件读取失败。
+                if suffix.as_os_str().is_empty() {
+                    return Ok(existing);
                 }
                 return Ok(existing.join(suffix));
             }
@@ -189,6 +198,34 @@ fn linked(meta: &Metadata) -> bool {
 }
 
 impl Workspace {
+    pub(crate) fn still_bound(&self) -> bool {
+        let held = self
+            .dir
+            .try_clone()
+            .and_then(|d| same_file::Handle::from_file(d.into_std_file()));
+        let current = same_file::Handle::from_path(&self.original);
+        matches!((held,current),(Ok(a),Ok(b)) if a==b)
+    }
+    pub(crate) fn execution(
+        &mut self,
+        cancel: tokio_util::sync::CancellationToken,
+        budget: Option<std::time::Duration>,
+    ) {
+        self.cancel = cancel;
+        self.deadline = budget.and_then(|d| std::time::Instant::now().checked_add(d))
+    }
+    pub(crate) fn checkpoint(&self) -> Result<()> {
+        if self.cancel.is_cancelled() {
+            return Err(ToolError::new("cancelled", "Operation cancelled."));
+        }
+        if self
+            .deadline
+            .is_some_and(|d| std::time::Instant::now() >= d)
+        {
+            return Err(ToolError::new("tool_timeout", "Tool execution timed out."));
+        }
+        Ok(())
+    }
     pub fn open(root: PathBuf) -> Result<Self> {
         if root.as_os_str().is_empty() {
             return Err(config_error());
@@ -205,10 +242,13 @@ impl Workspace {
             root,
             original,
             home,
+            cancel: Default::default(),
+            deadline: None,
         })
     }
 
     pub(crate) fn resolve(&self, raw: &str) -> Result<Entry> {
+        self.checkpoint()?;
         let input = Path::new(raw);
         let relative = if input.is_absolute() {
             input
@@ -270,6 +310,7 @@ impl Workspace {
         .map_err(access_error)?;
         let mut children = Vec::new();
         for item in entries {
+            self.checkpoint()?;
             let path = entry.path.join(item.map_err(access_error)?.file_name());
             if let Some(raw) = path.to_str()
                 && let Ok(child) = self.resolve(raw)
@@ -279,5 +320,28 @@ impl Workspace {
         }
         children.sort_by_cached_key(|e| (!e.metadata.is_dir(), e.name().to_lowercase(), e.name()));
         Ok(children)
+    }
+}
+#[path = "workspace_mut.rs"]
+mod mutations;
+pub(crate) use mutations::Receipts;
+#[path = "attachments.rs"]
+mod attachments;
+#[cfg(test)]
+mod cancellation_tests {
+    use super::*;
+    #[test]
+    fn cancelled_scan_does_not_start() {
+        let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let mut ws = Workspace::open(tmp.path().into()).unwrap();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        ws.execution(cancel.clone(), None);
+        cancel.cancel();
+        assert_eq!(ws.checkpoint().unwrap_err().code, "cancelled");
+        ws.execution(
+            tokio_util::sync::CancellationToken::new(),
+            Some(std::time::Duration::ZERO),
+        );
+        assert_eq!(ws.checkpoint().unwrap_err().code, "tool_timeout");
     }
 }

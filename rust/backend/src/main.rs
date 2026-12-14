@@ -42,7 +42,7 @@ fn serve(workspace: &Workspace) -> io::Result<()> {
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
-    let usage = "用法：alembic-backend --workspace <工作区目录>，通过标准输入逐行接收 JSON 请求。";
+    let usage = "用法：alembic-backend --http 或 alembic-backend --workspace <工作区目录>，通过标准输入逐行接收 JSON 请求。";
     match (args.next(), args.next(), args.next()) {
         (Some(flag), None, None) if flag == "--help" => {
             println!("{usage}");
@@ -61,6 +61,13 @@ fn main() -> ExitCode {
                 }
             }
         }
+        (Some(flag), None, None) if flag == "--http" => match alembic_backend::http::serve() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => {
+                eprintln!("启动失败，请检查数据路径、端口和 ALEMBIC_TOKEN。");
+                ExitCode::FAILURE
+            }
+        },
         _ => {
             eprintln!("{usage}");
             ExitCode::FAILURE

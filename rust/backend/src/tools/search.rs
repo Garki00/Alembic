@@ -55,6 +55,7 @@ fn scan(
     let mut pending = vec![base];
     let mut stats = Scan::default();
     while let Some(item) = pending.pop() {
+        ws.checkpoint()?;
         if item.metadata.is_dir() {
             let children = ws.children(&item)?;
             for child in children.into_iter().rev() {
@@ -199,6 +200,7 @@ impl ReadTool for SearchFiles {
             }
             let reader = text::reader(ws.file(entry)?)?;
             text::lines(reader, |i, line| {
+                ws.checkpoint()?;
                 let Some(line) = line else {
                     skipped_rows += 1;
                     return Ok(true);
