@@ -67,10 +67,29 @@ function Wait-AlembicEndpoint($process, $url, $label) {
 }
 
 if (!$SkipBuild) {
-    $cargo = Get-Command cargo.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (!$cargo) { throw '找不到 cargo.exe，请安装 Rust 并重新打开终端。' }
+    # VS Code 可能继承了安装 Rust 前的 PATH，先查当前环境，再查 rustup 的安装目录。
+    $cargo = Get-Command cargo.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
+    if (!$cargo) {
+        foreach ($base in @($env:CARGO_HOME, (Join-Path $HOME '.cargo'))) {
+            if (!$base -or ![IO.Path]::IsPathRooted($base)) { continue }
+            $candidate = Join-Path $base 'bin\cargo.exe'
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                $cargo = $candidate
+                Write-Host "当前 PATH 未包含 Cargo，使用 $cargo"
+                break
+            }
+        }
+    }
+    if (!$cargo) { throw '找不到 cargo.exe。请检查 PATH、CARGO_HOME 或用户目录下的 .cargo\bin。' }
     Write-Host '正在编译独立 Rust 后端……'
-    & $cargo.Source build --manifest-path (Join-Path $project 'Cargo.toml') --locked --release --target-dir $target
+    $savedPath = $env:Path
+    try {
+        # Cargo 和依赖的构建脚本也需要通过 PATH 查找 rustc。
+        $env:Path = "$(Split-Path -Parent $cargo);$savedPath"
+        & $cargo build --manifest-path (Join-Path $project 'Cargo.toml') --locked --release --target-dir $target
+    } finally {
+        $env:Path = $savedPath
+    }
     if ($LASTEXITCODE -ne 0) { throw 'Rust 编译失败。首次使用请确认 Cargo 依赖已下载。' }
 }
 if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw '没有找到 Release 后端，请去掉 -SkipBuild 再运行。' }
