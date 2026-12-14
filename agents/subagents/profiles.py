@@ -96,7 +96,10 @@ class AgentProfile:
         available = {str(name) for name in parent_tools}
         selected = available if self.tools is None else available & set(self.tools)
         removed = set(self.disallowed) | set(NESTING_TOOLS)
-        return tuple(sorted(selected - removed))
+        from tools.execution_core import guarded
+
+        data = dict(parent=sorted(available), profile=self.tools, blocked=sorted(removed))
+        return tuple(guarded("child", data, sorted(selected - removed), []))
 
     def restrict_mode(self, parent_mode: str) -> str:
         """Return the effective permission mode, which can only become stricter."""

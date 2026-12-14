@@ -63,12 +63,16 @@ Set `DEEPSEEK_API_KEY` and `MODEL_NAME`, then run from the repository root:
 
 ## Data and security
 
+Git status, diff, and commit tools use the same workspace sandbox as terminal commands. They refuse to run when the sandbox is unavailable.
+
 - Configuration and conversations use the current user's data directory by default. On Windows this is `%APPDATA%\Alembic`, on macOS it is `~/Library/Application Support/Alembic`, and on Linux it is `$XDG_DATA_HOME/Alembic` with a fallback to `~/.local/share/Alembic`. Set `ALEMBIC_HOME` to override it.
 - The API listens on loopback by default. Before exposing it to a network, configure an access token, restrict the bind address and CORS origins, and use protected transport.
 - On Windows, the command sandbox limits writes to the workspace and task temp directory. Reads and network access follow host permissions. Command execution is denied if the sandbox is unavailable.
 - Native plugins and MCP servers are trusted extensions. Review their sources and protect API keys, extension credentials, and conversation data.
 
 ## Development and documentation
+
+The [standalone Rust backend](docs/rust-core-migration.md) supports read-only file tools over standard input. The desktop app still runs the Python backend.
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p "*_test.py"

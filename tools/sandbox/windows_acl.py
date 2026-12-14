@@ -294,22 +294,30 @@ def _sid_bytes_from_parts(authority: int, subauthorities: list[int]) -> bytes:
     return header + body
 
 
+def _capability_sid(digest: bytes) -> str:
+    from tools.execution_core import guarded
+
+    parts = list(struct.unpack("<IIII", digest[:16]))
+    parts[3] = parts[3] or 1
+    expected = "S-1-5-21-" + "-".join(str(item) for item in parts)
+    sid = guarded("sid", list(digest[:16]), expected, None)
+    if sid is None:
+        raise SandboxError("sandbox_sid_failed", "Cannot verify sandbox capability SID.")
+    return sid
+
+
 def workspace_write_sid(workspace: str | Path) -> str:
     """Return the deterministic capability SID for one canonical workspace path."""
     canonical = os.path.normcase(os.path.realpath(str(workspace)))
     digest = hashlib.sha256(canonical.encode("utf-8", "surrogatepass")).digest()
-    parts = list(struct.unpack("<IIII", digest[:16]))
-    parts[3] = parts[3] or 1
-    return "S-1-5-21-" + "-".join(str(item) for item in parts)
+    return _capability_sid(digest)
 
 
 def temp_write_sid(path: str | Path) -> str:
     """Return the deterministic capability SID for one private temp directory."""
     canonical = os.path.normcase(os.path.realpath(str(path)))
     seed = hashlib.sha256(f"temp:{canonical}".encode("utf-8", "surrogatepass")).digest()
-    parts = list(struct.unpack("<IIII", seed[:16]))
-    parts[3] = parts[3] or 1
-    return "S-1-5-21-" + "-".join(str(item) for item in parts)
+    return _capability_sid(seed)
 
 
 def _user_sid_bytes() -> bytes:

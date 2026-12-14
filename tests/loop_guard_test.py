@@ -1,6 +1,7 @@
 # tests/loop_guard_test.py
 """Loop guard tests: repeat reminders, cooperative tool timeouts, and wait_agent."""
 
+import asyncio
 import json
 import threading
 import time
@@ -66,6 +67,30 @@ class RepeatReminderTest(unittest.TestCase):
                 guard.wrap_tool_call(request("echo"), lambda _request: result()).content,
                 "ok",
             )
+
+
+class AsyncGateTest(unittest.IsolatedAsyncioTestCase):
+    async def test_cancelled_waiter_does_not_lose_the_slot(self):
+        middleware = ParallelToolGateMiddleware(1)
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def hold(_):
+            entered.set()
+            await release.wait()
+
+        first = asyncio.create_task(middleware.awrap_tool_call(request("a"), hold))
+        await asyncio.wait_for(entered.wait(), 2)
+        waiting = asyncio.create_task(middleware.awrap_tool_call(request("b"), hold))
+        await asyncio.sleep(0.03)
+        waiting.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await waiting
+        release.set()
+        await first
+        await asyncio.sleep(0.03)
+        self.assertTrue(middleware._gate.acquire(blocking=False))
+        middleware._gate.release()
 
 
 class ParallelGateTest(unittest.TestCase):

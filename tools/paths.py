@@ -174,6 +174,21 @@ def resolve_in_workspace(root: Path | None, raw: str, *, access: Access = "read"
             hint="Manage credential files directly in the system; the Agent does not read or modify them.",
         )
 
+    from tools.execution_core import guarded
+
+    # 规范化和越界校验必须先由宿主完成，原生检查不能放宽已有保护。
+    home = _app_home()
+    reading = access == "read"
+    payload = dict(
+        parts=[part.lower() for part in target.relative_to(root).parts[:-1]],
+        dirs=sorted(_SENSITIVE_READ_DIRS if reading else _SENSITIVE_DIRS),
+        name=target.name.lower(), suffix=target.suffix.lower(), read=reading,
+        home=home is not None and (target == home or home in target.parents),
+        names=sorted(_SENSITIVE_READ_NAMES if reading else _SENSITIVE_WRITE_NAMES),
+        suffixes=sorted(_SENSITIVE_SUFFIXES), templates=sorted(_ENV_TEMPLATE_SUFFIXES),
+    )
+    if guarded("path", payload, "ok", None) is None:
+        raise WorkspacePathError("protected_path", "Workspace path policy failed.")
     return target
 
 

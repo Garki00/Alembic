@@ -250,6 +250,11 @@ class MiddlewareTest(unittest.TestCase):
         self.assertEqual(result, "执行了 read_file")
         self.assertEqual(ask.requests, [])
 
+    def test_unknown_receipt_is_not_a_grant(self):
+        middleware, handler = self.build(Recorder("unexpected"))
+        middleware.wrap_tool_call(make_call("write_file", {"path": "a", "content": "x"}), handler)
+        self.assertEqual(self.executed, [])
+
     def test_allow_once_executes_and_forgets(self):
         ask = Recorder("once", "once")
         middleware, handler = self.build(ask)

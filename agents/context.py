@@ -48,6 +48,7 @@ from langchain_core.messages import (
     messages_to_dict,
 )
 
+from agents import native_core, turn_core
 from agents.compaction import (
     COMPACTION_INSTRUCTION,
     COMPACTION_INSTRUCTION_KEEP_FIRST,
@@ -63,6 +64,7 @@ from agents.compaction import (
 )
 from agents.model_cancel import ModelStreamCancelled
 from agents.model_errors import model_failure_message
+from agents.token_core import anchored_tokens, approx_tokens as _approx_tokens, over_limit, window_budget
 from agents.usage import SessionUsage, TurnUsage, fold_turn_usage, usage_from_message
 from config.settings import settings
 
@@ -201,33 +203,32 @@ def reasoning_text(message: Any) -> str:
         elif "summary" in value:
             append(value.get("summary"))
 
+    values = []
     for container_name in ("additional_kwargs", "response_metadata"):
         container = getattr(message, container_name, None)
         if isinstance(container, dict):
             for key in ("reasoning_content", "reasoning", "thinking", "reasoning_text"):
-                append(container.get(key))
+                if key in container:
+                    values.append(container[key])
 
     content = getattr(message, "content", None)
     if isinstance(content, list):
-        for block in content:
-            append(block)
+        values.extend(content)
+    if not values:
+        return ""
+    if native_core.available():
+        try:
+            return native_core.request("reasoning", values)
+        except (TypeError, ValueError, RecursionError):
+            # SDK 内容块可能带有非 JSON 对象，沿用原有字段提取规则。
+            pass
+    for value in values:
+        append(value)
 
     unique = [part for part in dict.fromkeys(parts) if part.strip()]
     if len(unique) == 1:
         return unique[0]
     return "\n\n".join(part.strip() for part in unique)
-
-
-def _approx_tokens(text: str) -> int:
-    """Rough token estimate: one per CJK character, about one per four other characters."""
-    if not text:
-        return 0
-    cjk = 0
-    for char in text:
-        if "\u4e00" <= char <= "\u9fff" or "\u3040" <= char <= "\u30ff":
-            cjk += 1
-    other = len(text) - cjk
-    return cjk + max(0, other // 4)
 
 
 def estimate_tokens(messages: Sequence[BaseMessage]) -> int:
@@ -307,7 +308,7 @@ def context_tokens(
     stored = _anchor_value(anchor)
     if stored is not None:
         prompt, sampled_surface = stored
-        return max(0, prompt + estimate_tokens(messages) - sampled_surface), "provider"
+        return anchored_tokens(prompt, estimate_tokens(messages), sampled_surface), "provider"
     latest = _latest_usage(messages)
     if latest is not None:
         index, usage = latest
@@ -830,20 +831,9 @@ def context_budget(
     )
     # A reply cannot reserve more than half the window; without this clamp a
     # large default reserve would erase a small window's budget entirely.
-    reserve = min(max(0, reserve), total // 2)
-    usable = max(1, total - reserve)
     room = int(headroom if headroom is not None else settings.compact_headroom_tokens)
-    room = min(max(0, room), usable)
     ratio = trigger_ratio or settings.compact_trigger_ratio
-    budget = usable - room
-    if budget <= 0:
-        # Headroom larger than the window: the window share is the only
-        # meaningful ceiling, not an empty budget.
-        budget = usable
-    threshold = max(1, min(int(total * ratio), budget, usable))
-    keep = int(retain if retain is not None else usable * settings.compact_retain_ratio)
-    keep = max(1, min(keep, max(1, threshold - 1)))
-    return threshold, keep
+    return window_budget(total, reserve, room, int(total * ratio), retain, settings.compact_retain_ratio)
 
 
 # ---------------------------------------------------------------------------
@@ -1056,14 +1046,7 @@ class ChatSession:
 
     def needs_compaction(self) -> bool:
         tokens, _source = self.usage()
-        if tokens > self.max_context_tokens:
-            return True
-        # Message-count pressure is only active when a caller sets an explicit
-        # bound; production sessions are measured by tokens alone.
-        return bool(
-            self.max_context_messages
-            and len(self.messages) > self.max_context_messages
-        )
+        return over_limit(tokens, self.max_context_tokens, len(self.messages), self.max_context_messages)
 
     def stats(self) -> dict[str, Any]:
         tokens, source = self.usage()
@@ -1109,13 +1092,11 @@ class ChatSession:
                 break
             except BaseException as exc:
                 # 提供方确认溢出：压缩头部后重发一次（非流式路径同样适用）
-                if (
-                    isinstance(exc, Exception)
-                    and not retried
-                    and settings.overflow_recovery
-                    and is_context_overflow_error(exc)
-                    and self._recover_from_overflow()
-                ):
+                ordinary = isinstance(exc, Exception)
+                retry = bool(not retried and settings.overflow_recovery)
+                overflow = ordinary and retry and is_context_overflow_error(exc)
+                action = turn_core.attempt_action(False, ordinary, retry, overflow, False)
+                if action == "retry" and self._recover_from_overflow():
                     retried = True
                     history = list(self.messages)
                     continue
@@ -1182,20 +1163,20 @@ class ChatSession:
             try:
                 yield from self._stream_attempt(history, state, images)
             except BaseException as exc:
-                if self._cancelled() or isinstance(exc, ModelStreamCancelled):
+                cancelled = self._cancelled() or isinstance(exc, ModelStreamCancelled)
+                ordinary = isinstance(exc, Exception)
+                retry = attempt + 1 < max_attempts and not state["emitted"]
+                overflow = not cancelled and ordinary and retry and is_context_overflow_error(exc)
+                action = turn_core.attempt_action(cancelled, ordinary, retry, overflow, preserve_failure)
+                if action == "cancel":
                     yield from finish_interrupted(history, state)
                     return
-                recovered = (
-                    isinstance(exc, Exception)
-                    and attempt + 1 < max_attempts
-                    and not state["emitted"]
-                    and is_context_overflow_error(exc)
-                    and self._recover_from_overflow()
-                )
-                if recovered:
-                    attempt += 1
-                    continue
-                if preserve_failure and isinstance(exc, Exception):
+                if action == "retry":
+                    if self._recover_from_overflow():
+                        attempt += 1
+                        continue
+                    action = "preserve" if preserve_failure else "raise"
+                if action == "preserve":
                     yield ("done", self._finish_interrupted(
                         history, state["streamed_text"], compacted, state=state,
                         error=model_failure_message(exc),
@@ -1222,9 +1203,7 @@ class ChatSession:
     ):
         """Consume one streamed attempt, recording emitted output in ``state``."""
         model_history = with_image_blocks(history, images)
-        emitted_tools: set[str] = set()
-        emitted_results: set[str] = set()
-        emitted_thoughts: set[str] = set()
+        events = turn_core.TurnEvents()
         # Reasoning chunks are accumulated in one string. Providers do not
         # always give streamed chunks a stable id, so a per-id buffer cannot
         # tell which AI message a value belongs to; the turn-level suffix check
@@ -1236,14 +1215,14 @@ class ChatSession:
         # is the model's reasoning for the action, not part of the final answer.
         derive_step_thoughts = not getattr(self.agent, "emits_thought_events", False)
         messages: list[BaseMessage] | None = None
-        if self._cancelled():
+        if events.cancelled(self._cancelled()):
             state["cancelled"] = True
             return
         stream = getattr(self.agent, "stream", None)
         if stream is None:  # 不支持流式的 Agent（例如测试替身）
             messages = self._invoke(history, images)
             state["messages"] = messages
-            if self._cancelled():
+            if events.cancelled(self._cancelled()):
                 state["cancelled"] = True
                 state["streamed_text"] = _final_text(
                     [item for item in messages[len(history):] if isinstance(item, AIMessage)]
@@ -1258,7 +1237,7 @@ class ChatSession:
                 # Stop is checked per streamed chunk. Closing the iterator below
                 # terminates the provider response instead of letting the
                 # abandoned turn generate (and bill) to completion.
-                if self._cancelled():
+                if events.cancelled(self._cancelled()):
                     state["cancelled"] = True
                     state["streamed_text"] = streamed_text
                     if getattr(self.agent, "_alembic_model_cancel", False):
@@ -1314,11 +1293,10 @@ class ChatSession:
                     if isinstance(message, ToolMessage):
                         result_id = str(
                             getattr(message, "tool_call_id", "")
-                            or f"{getattr(message, 'name', '')}:{len(emitted_results)}"
+                            or f"{getattr(message, 'name', '')}:{events.results}"
                         )
-                        if result_id in emitted_results:
+                        if not events.accept("result", result_id):
                             continue
-                        emitted_results.add(result_id)
                         state["emitted"] = True
                         yield (
                             "tool_result",
@@ -1340,24 +1318,19 @@ class ChatSession:
                         # the two, so compare whitespace-insensitive keys.
                         native_key = thought_key(native_reasoning)
                         already_streamed = thought_key(streamed_reasoning).endswith(native_key)
-                        if already_streamed:
-                            emitted_thoughts.add(native_key)
-                        elif native_key not in emitted_thoughts:
-                            emitted_thoughts.add(native_key)
+                        if events.accept("thought", native_key) and not already_streamed:
                             state["emitted"] = True
                             yield ("thought", native_reasoning)
                     if derive_step_thoughts and calls:
                         thought_text = message_text(message).strip()
                         thought_text_key = thought_key(thought_text)
-                        if thought_text_key and thought_text_key not in emitted_thoughts:
-                            emitted_thoughts.add(thought_text_key)
+                        if thought_text_key and events.accept("thought", thought_text_key):
                             state["emitted"] = True
                             yield ("thought", thought_text)
                     for call in calls:
                         key = str(call.get("id") or call.get("name"))
-                        if key in emitted_tools:
+                        if not events.accept("tool", key):
                             continue
-                        emitted_tools.add(key)
                         state["emitted"] = True
                         yield (
                             "tool",
@@ -1835,11 +1808,7 @@ class ChatSession:
 
     def _over_threshold(self, messages: Sequence[BaseMessage]) -> bool:
         tokens, _source = context_tokens(messages, self.meta.context_anchor)
-        if tokens > self.max_context_tokens:
-            return True
-        return bool(
-            self.max_context_messages and len(messages) > self.max_context_messages
-        )
+        return over_limit(tokens, self.max_context_tokens, len(messages), self.max_context_messages)
 
     def _record_compaction(self, report: CompactionReport) -> None:
         entry = report.event()

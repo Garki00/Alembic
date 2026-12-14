@@ -76,6 +76,8 @@ background: false
 
 ## 运行语义
 
+源码版加载 Rust 库时，Rust 和 Python 分别计算子代理可用工具。结果冲突或原生调用失败时，本次子代理不获得任何工具。两端只交换工具名称。
+
 - **模型**：省略 `model` 时继承父轮模型；显式 `model` 必须解析成功，否则任务以 `subagent_model_unavailable` 失败。省略 `thinking` 时沿用该模型已保存的档位；显式档位不受支持时以 `subagent_thinking_unavailable` 失败，不降级运行。
 - **模型请求准入**：同一父会话的所有子代理共享一条独立的 FIFO 准入队列；并发模型请求数不超过 `MAX_CONCURRENT_SUBAGENT_MODEL_REQUESTS`（默认 2），超出的请求按到达顺序等待，等待期间会响应任务取消。
 - **工具**：子代理拿到父会话**已启用**工具与 profile 工具面的交集，再去掉 `agent` / `send_message` / `wait_agent`；延迟工具也会构建，由子会话自己的 `tools_search` 按需加载 schema。

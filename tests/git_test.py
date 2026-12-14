@@ -10,6 +10,8 @@ from uuid import uuid4
 
 from tools.context import ToolContext
 from tools.git import build_git_tools
+from tools.sandbox.base import SandboxPolicy
+from tests.sandbox_fake import FakeSandbox
 
 
 def make_root() -> Path:
@@ -33,7 +35,8 @@ class GitToolsTest(unittest.TestCase):
         self.git("commit", "-q", "-m", "init")
         self.git("config", "user.email", "test@example.com")
         self.git("config", "user.name", "Test")
-        self.ctx = ToolContext(workspace=self.root, max_output_chars=5000)
+        self.ctx = ToolContext(workspace=self.root, max_output_chars=5000,
+                               sandbox=FakeSandbox(), sandbox_policy=SandboxPolicy(workspace=self.root))
         self.tools = {tool.name: tool for tool in build_git_tools(self.ctx)}
 
     def git(self, *args: str) -> str:
@@ -56,6 +59,11 @@ class GitToolsTest(unittest.TestCase):
         self.assertIn("a.txt", text)
         self.assertIn("Modified", text)
 
+    def test_git_rejects_missing_sandbox(self):
+        tools = {t.name: t for t in build_git_tools(ToolContext(workspace=self.root))}
+        for name, args in [("git_status", {}), ("git_diff", {}), ("git_commit", {"message": "x"})]:
+            self.assertIn("[sandbox_unavailable]", tools[name].invoke(args))
+
     def test_diff_and_staged(self):
         (self.root / "a.txt").write_text("two\n", encoding="utf-8")
         text = self.tools["git_diff"].invoke({})
@@ -77,7 +85,8 @@ class GitToolsTest(unittest.TestCase):
     def test_not_a_repo(self):
         plain = Path(tempfile.mkdtemp(prefix="alembic-norepo-"))
         self.addCleanup(shutil.rmtree, plain, ignore_errors=True)
-        tools = {tool.name: tool for tool in build_git_tools(ToolContext(workspace=plain))}
+        ctx = ToolContext(workspace=plain, sandbox=FakeSandbox(), sandbox_policy=SandboxPolicy(workspace=plain))
+        tools = {tool.name: tool for tool in build_git_tools(ctx)}
         text = tools["git_status"].invoke({})
         self.assertTrue(text.startswith("Error: [not_a_git_repo]"), text)
 

@@ -29,6 +29,7 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import ConfigDict, Field, SecretStr
 
+from agents import stream_core, turn_core
 from agents.model_errors import provider_response_error
 from agents.prompt_cache import cache_policy, plan_breakpoints
 
@@ -385,24 +386,14 @@ class ChatAnthropicMessages(BaseChatModel):
         )
         usage: dict[str, Any] = {}
         tool_index = -1
-        tool_state: dict[str, Any] | None = None
-        with httpx.Client(timeout=self.timeout) as client:
+        with httpx.Client(timeout=self.timeout) as client, stream_core.tool_stream() as calls:
             with client.stream(
                 "POST", _messages_url(self.base_url), headers=self._headers(), json=payload
             ) as response:
                 if response.status_code >= 400:
                     response.read()
                     raise self._error(response)
-                for line in response.iter_lines():
-                    if not line or not line.startswith("data:"):
-                        continue
-                    raw = line[5:].strip()
-                    if not raw or raw == "[DONE]":
-                        continue
-                    try:
-                        event = json.loads(raw)
-                    except ValueError:
-                        continue
+                for event in turn_core.events(response.iter_lines()):
                     kind = event.get("type")
                     if kind == "message_start":
                         usage.update(event.get("message", {}).get("usage") or {})
@@ -410,12 +401,7 @@ class ChatAnthropicMessages(BaseChatModel):
                         block = event.get("content_block") or {}
                         if block.get("type") == "tool_use":
                             tool_index += 1
-                            tool_state = {
-                                "id": str(block.get("id") or ""),
-                                "name": str(block.get("name") or ""),
-                                "args": "",
-                                "index": tool_index,
-                            }
+                            calls.begin(tool_index, str(block.get("id") or ""), str(block.get("name") or ""))
                     elif kind == "content_block_delta":
                         delta = event.get("delta") or {}
                         if delta.get("type") == "text_delta":
@@ -424,23 +410,12 @@ class ChatAnthropicMessages(BaseChatModel):
                                 yield ChatGenerationChunk(
                                     message=AIMessageChunk(content=text)
                                 )
-                        elif delta.get("type") == "input_json_delta" and tool_state is not None:
-                            tool_state["args"] += str(delta.get("partial_json") or "")
+                        elif delta.get("type") == "input_json_delta":
+                            calls.append(tool_index, str(delta.get("partial_json") or ""))
                     elif kind == "content_block_stop":
-                        if tool_state is not None:
-                            chunk = AIMessageChunk(
-                                content="",
-                                tool_call_chunks=[
-                                    {
-                                        "name": tool_state["name"],
-                                        "args": tool_state["args"],
-                                        "id": tool_state["id"],
-                                        "index": tool_state["index"],
-                                    }
-                                ],
-                            )
-                            tool_state = None
-                            yield ChatGenerationChunk(message=chunk)
+                        call = calls.finish(tool_index)
+                        if call is not None:
+                            yield ChatGenerationChunk(message=AIMessageChunk(content="", tool_call_chunks=[call]))
                     elif kind == "message_delta":
                         usage.update(event.get("usage") or {})
                         metadata = self._usage(usage)

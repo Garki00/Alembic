@@ -22,6 +22,8 @@ htmlcov/
 memory/
 data/
 .tmp/
+/rust/target/
+/rust/backend/target/
 .alembic/
 
 # ---------- 打包产物 ----------

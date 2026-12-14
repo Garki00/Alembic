@@ -29,6 +29,7 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import ConfigDict, Field, SecretStr
 
+from agents import stream_core, turn_core
 from agents.model_errors import provider_response_error
 
 __all__ = ["ChatResponses"]
@@ -406,26 +407,15 @@ class ChatResponses(BaseChatModel):
             max_tokens=kwargs.get("max_tokens"),
             stream=True,
         )
-        tool_state: dict[int, dict[str, Any]] = {}
-        emitted_tools: set[int] = set()
         reasoning_items: list[dict[str, Any]] = []
-        with httpx.Client(timeout=self.timeout) as client:
+        with httpx.Client(timeout=self.timeout) as client, stream_core.tool_stream() as calls:
             with client.stream(
                 "POST", _responses_url(self.base_url), headers=self._headers(), json=payload
             ) as response:
                 if response.status_code >= 400:
                     response.read()
                     raise self._error(response)
-                for line in response.iter_lines():
-                    if not line or not line.startswith("data:"):
-                        continue
-                    raw = line[5:].strip()
-                    if not raw or raw == "[DONE]":
-                        continue
-                    try:
-                        event = json.loads(raw)
-                    except ValueError:
-                        continue
+                for event in turn_core.events(response.iter_lines()):
                     kind = event.get("type")
                     if kind == "response.output_text.delta":
                         text = str(event.get("delta") or "")
@@ -444,64 +434,27 @@ class ChatResponses(BaseChatModel):
                         item = event.get("item") or {}
                         if item.get("type") == "function_call":
                             index = int(event.get("output_index") or 0)
-                            tool_state[index] = {
-                                "id": str(item.get("call_id") or item.get("id") or ""),
-                                "name": str(item.get("name") or ""),
-                                "args": "",
-                                "index": index,
-                            }
-                    elif kind == "response.function_call_arguments.delta":
-                        index = int(event.get("output_index") or 0)
-                        state = tool_state.get(index)
-                        if state is not None:
-                            state["args"] += str(event.get("delta") or "")
-                    elif kind == "response.function_call_arguments.done":
-                        index = int(event.get("output_index") or 0)
-                        state = tool_state.get(index)
-                        if state is not None and index not in emitted_tools:
-                            emitted_tools.add(index)
-                            yield ChatGenerationChunk(
-                                message=AIMessageChunk(
-                                    content="",
-                                    tool_call_chunks=[
-                                        {
-                                            "name": state["name"],
-                                            "args": state["args"],
-                                            "id": state["id"],
-                                            "index": state["index"],
-                                        }
-                                    ],
-                                )
+                            calls.begin(
+                                index, str(item.get("call_id") or item.get("id") or ""),
+                                str(item.get("name") or ""),
                             )
+                    elif kind == "response.function_call_arguments.delta":
+                        calls.append(int(event.get("output_index") or 0), str(event.get("delta") or ""))
+                    elif kind == "response.function_call_arguments.done":
+                        call = calls.finish(int(event.get("output_index") or 0))
+                        if call is not None:
+                            yield ChatGenerationChunk(message=AIMessageChunk(content="", tool_call_chunks=[call]))
                     elif kind == "response.output_item.done":
                         item = event.get("item") or {}
                         if item.get("type") == "function_call":
-                            index = int(event.get("output_index") or 0)
-                            state = tool_state.get(index)
-                            if state is not None:
-                                # Some providers send the complete arguments only on
-                                # this event and omit the per-delta stream.
-                                if not state["args"] and item.get("arguments"):
-                                    state["args"] = str(item.get("arguments"))
-                                if not state["id"] and item.get("call_id"):
-                                    state["id"] = str(item.get("call_id"))
-                                if not state["name"] and item.get("name"):
-                                    state["name"] = str(item.get("name"))
-                            if state is not None and index not in emitted_tools:
-                                emitted_tools.add(index)
-                                yield ChatGenerationChunk(
-                                    message=AIMessageChunk(
-                                        content="",
-                                        tool_call_chunks=[
-                                            {
-                                                "name": state["name"],
-                                                "args": state["args"],
-                                                "id": state["id"],
-                                                "index": state["index"],
-                                            }
-                                        ],
-                                    )
-                                )
+                            # 部分供应商仅在结束事件中返回完整参数。
+                            call = calls.finish(
+                                int(event.get("output_index") or 0),
+                                str(item.get("call_id") or ""), str(item.get("name") or ""),
+                                str(item.get("arguments") or ""),
+                            )
+                            if call is not None:
+                                yield ChatGenerationChunk(message=AIMessageChunk(content="", tool_call_chunks=[call]))
                         elif item.get("type") == "reasoning":
                             reasoning_items.append(item)
                     elif kind in {"response.completed", "response.incomplete"}:

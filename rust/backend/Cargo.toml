@@ -1,0 +1,17 @@
+[package]
+name = "alembic-backend"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+cap-std = "3"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+glob = "0.3"
+regex = "1"
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

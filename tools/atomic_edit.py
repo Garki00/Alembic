@@ -163,7 +163,12 @@ def _line_positions(text: str, needle: str, limit: int = 5) -> list[int]:
 
 
 def _apply_one(plan: _Plan, edit: _Edit) -> None:
-    count = plan.text.count(edit.old_string)
+    from tools.execution_core import replacement
+
+    try:
+        count, updated = replacement(plan.text, edit.old_string, edit.new_string, edit.replace_all)
+    except (ValueError, TypeError) as exc:
+        raise BatchEditError("edit_failed", "Could not prepare the replacement.") from exc
     if count == 0:
         raise BatchEditError(
             "not_found",
@@ -181,11 +186,7 @@ def _apply_one(plan: _Plan, edit: _Edit) -> None:
             hint="Add surrounding context to make it unique, or set replace_all=true.",
         )
     replaced = count if edit.replace_all else 1
-    plan.text = (
-        plan.text.replace(edit.old_string, edit.new_string)
-        if edit.replace_all
-        else plan.text.replace(edit.old_string, edit.new_string, 1)
-    )
+    plan.text = updated
     plan.edits += replaced
 
 

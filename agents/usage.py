@@ -150,6 +150,14 @@ def usage_from_message(message: Any) -> TokenUsage | None:
         cache_read = _count(usage.get("cache_read_tokens"))
     if cache_write is None:
         cache_write = _count(usage.get("cache_write_tokens"))
+    from agents import native_core
+
+    reasoning = _count(output_details.get("reasoning"))
+    counts = dict(input=raw_input, output=output, total=total, read=cache_read,
+                  write=cache_write, reasoning=reasoning)
+    if native_core.available() and all((n or 0) < 2**62 for n in counts.values()):
+        normalized = native_core.request("usage", counts)
+        return TokenUsage(**normalized) if normalized is not None else None
     cache_total = (cache_read or 0) + (cache_write or 0)
 
     if raw_input is None:
@@ -175,7 +183,6 @@ def usage_from_message(message: Any) -> TokenUsage | None:
 
     # Reasoning is a subset of the output; a larger value is a provider bug and
     # must not inflate a later aggregate.
-    reasoning = _count(output_details.get("reasoning"))
     if reasoning is not None and reasoning > output:
         reasoning = None
 

@@ -1,0 +1,69 @@
+#![forbid(unsafe_code)]
+
+use alembic_backend::{Workspace, reply};
+use std::{
+    env,
+    io::{self, BufRead, Write},
+    path::PathBuf,
+    process::ExitCode,
+};
+
+const FRAME_LIMIT: u64 = 1024 * 1024;
+
+fn serve(workspace: &Workspace) -> io::Result<()> {
+    use std::io::Read;
+    let mut input = io::stdin().lock();
+    let mut output = io::stdout().lock();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if input
+            .by_ref()
+            .take(FRAME_LIMIT + 1)
+            .read_until(b'\n', &mut line)?
+            == 0
+        {
+            return Ok(());
+        }
+        // 超长请求排空至行尾，不能将剩余字节当成下一次调用。
+        let response = if line.len() as u64 > FRAME_LIMIT {
+            if !line.ends_with(b"\n") {
+                input.skip_until(b'\n')?;
+            }
+            serde_json::json!({"id":null,"error":{"code":"request_too_large","message":"Request exceeds 1 MiB."}})
+        } else {
+            reply(workspace, &line)
+        };
+        serde_json::to_writer(&mut output, &response)?;
+        output.write_all(b"\n")?;
+        output.flush()?;
+    }
+}
+
+fn main() -> ExitCode {
+    let mut args = env::args_os().skip(1);
+    let usage = "用法：alembic-backend --workspace <工作区目录>，通过标准输入逐行接收 JSON 请求。";
+    match (args.next(), args.next(), args.next()) {
+        (Some(flag), None, None) if flag == "--help" => {
+            println!("{usage}");
+            ExitCode::SUCCESS
+        }
+        (Some(flag), Some(path), None) if flag == "--workspace" && !path.is_empty() => {
+            let Ok(ws) = Workspace::open(PathBuf::from(path)) else {
+                eprintln!("无法打开工作区或确认用户数据保护范围。");
+                return ExitCode::FAILURE;
+            };
+            match serve(&ws) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("工具通信失败：{e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        _ => {
+            eprintln!("{usage}");
+            ExitCode::FAILURE
+        }
+    }
+}

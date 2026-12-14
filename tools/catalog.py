@@ -225,32 +225,28 @@ def search_contracts(
         else terms
     )
     patterns = {term: _boundary(term) for term in keywords}
-    scored: list[tuple[int, str]] = []
+    from agents import native_core
+
+    rows = []
     for contract in deferred:
         parts = _split_name(contract.name)
         aliases = [alias.lower() for alias in contract.aliases]
         haystack = " ".join([contract.label, contract.description, contract.search_hint]).lower()
-        if not all(
-            any(term in part for part in parts)
-            or any(term in alias for alias in aliases)
-            or patterns[term].search(haystack)
-            for term in required
-        ):
-            continue
-        score = 0
+        scores = []
         for term in keywords:
-            if term in parts:
-                score += 10
-            elif any(term in part for part in parts):
-                score += 5
+            points = 10 if term in parts else 5 if any(term in part for part in parts) else 0
             if any(term in alias for alias in aliases):
-                score += 8
+                points += 8
             if patterns[term].search(haystack):
-                score += 3
-        if score > 0:
-            scored.append((score, contract.name))
+                points += 3
+            scores.append(points)
+        rows.append((contract.name, scores))
+    cap = max(1, min(int(limit), MAX_SEARCH_RESULTS))
+    if native_core.available():
+        return native_core.request("rank", dict(rows=rows, required=len(required), limit=cap))
+    scored = [(sum(scores), name) for name, scores in rows if any(scores) and all(scores[:len(required)])]
     scored.sort(key=lambda item: (-item[0], item[1]))
-    return [name for _score, name in scored[: max(1, min(int(limit), MAX_SEARCH_RESULTS))]]
+    return [name for _score, name in scored[:cap]]
 
 
 def resolve_exposure(
@@ -271,6 +267,19 @@ def resolve_exposure(
     all_contracts = tuple(
         contract for contract in contracts if contract.name not in disallowed
     )
+    from agents import native_core
+
+    if native_core.available():
+        rows = [(c.name, bool(c.deferred and not c.always_load),
+                 c.name in {TOOL_SEARCH_NAME, DEFERRED_TOOL_CALL_NAME}) for c in all_contracts]
+        visible, hidden, controls = native_core.request("exposure", dict(rows=rows, enabled=search_enabled))
+        if not set(visible + hidden + controls).issubset({c.name for c in all_contracts}):
+            raise ValueError("工具暴露结果超出了本轮可用范围")
+        return ToolExposure(
+            contracts=all_contracts, visible=tuple(visible), deferred=frozenset(hidden),
+            controls=frozenset(controls), mode="local" if hidden else "off",
+            reason="local" if hidden else "no_deferred_tools" if search_enabled else "provider_disabled",
+        )
     deferred = {
         contract.name
         for contract in all_contracts

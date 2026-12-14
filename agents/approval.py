@@ -500,6 +500,11 @@ class ApprovalMiddleware(AgentMiddleware):
             logger.exception("审批请求失败，按拒绝处理")
             return denied_tool_message(call)
 
+        from tools.execution_core import guarded
+
+        # 回执可能来自自定义通道，未知值不能视为允许本次。
+        expected = decision if decision in ("once", "always") else "deny"
+        decision = guarded("receipt", decision, expected, "deny")
         if decision == "deny":
             return denied_tool_message(call)
         if decision == "always":

@@ -8,6 +8,7 @@ so the offline suite does not need administrator setup.
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 from pathlib import Path
 from typing import Mapping
@@ -77,7 +78,7 @@ class FakeSandbox:
         shell: bool = False,
     ) -> _FakeProcess:
         popen = subprocess.Popen(
-            command,
+            shlex.split(command) if os.name != "nt" and not shell else command,
             cwd=str(cwd),
             env=dict(env),
             shell=shell,

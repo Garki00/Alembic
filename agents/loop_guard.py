@@ -17,13 +17,16 @@ can cancel at any time. Two advisory guards keep a stuck loop visible and bounde
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import json
 import threading
+import weakref
 from typing import Any, Mapping
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import HumanMessage, ToolMessage
 
+from agents import native_core
 from tools.context import (
     bind_tool_call_cancel,
     reset_tool_call_cancel,
@@ -140,20 +143,62 @@ class RepeatToolReminderMiddleware(AgentMiddleware):
         return await handler(request)
 
 
+_new_gate = native_core.bind("alembic_gate_new_v1", ctypes.c_void_p, ctypes.c_size_t)
+_take = native_core.bind("alembic_gate_acquire_v1", ctypes.c_int32, ctypes.c_void_p, ctypes.c_bool)
+_return_slot = native_core.bind("alembic_gate_release_v1", ctypes.c_bool, ctypes.c_void_p)
+_free_gate = native_core.bind("alembic_gate_free_v1", None, ctypes.c_void_p)
+
+
+class _NativeGate:
+    """Hold one Rust gate for the middleware's lifetime, including waiting threads."""
+
+    def __init__(self, limit):
+        self._handle = _new_gate(limit)
+        if not self._handle:
+            raise RuntimeError("工具并行闸门初始化失败")
+        weakref.finalize(self, _free_gate, self._handle).atexit = False
+
+    def acquire(self, blocking=True):
+        result = _take(self._handle, blocking)
+        if result < 0:
+            raise RuntimeError("工具并行闸门不可用")
+        return bool(result)
+
+    def release(self):
+        if not _return_slot(self._handle):
+            raise RuntimeError("工具并行闸门释放失败")
+
+    def __enter__(self):
+        return self.acquire()
+
+    def __exit__(self, *_):
+        self.release()
+
+
 class ParallelToolGateMiddleware(AgentMiddleware):
     """Bound how many tool calls of one step execute at the same time."""
 
     def __init__(self, limit: int) -> None:
         super().__init__()
         self.limit = max(1, int(limit))
-        self._gate = threading.BoundedSemaphore(self.limit)
+        self._gate = (_NativeGate(self.limit) if native_core.available()
+                      else threading.BoundedSemaphore(self.limit))
 
     def wrap_tool_call(self, request, handler):
         with self._gate:
             return handler(request)
 
     async def awrap_tool_call(self, request, handler):
-        await asyncio.to_thread(self._gate.acquire)
+        # 取消协程不会中断工作线程中的 acquire。等待者取消后必须归还迟到的名额。
+        waiting = asyncio.get_running_loop().run_in_executor(None, self._gate.acquire)
+        try:
+            await asyncio.shield(waiting)
+        except asyncio.CancelledError:
+            def release_late(future):
+                if not future.cancelled() and future.exception() is None and future.result():
+                    self._gate.release()
+            waiting.add_done_callback(release_late)
+            raise
         try:
             return await handler(request)
         finally:

@@ -38,6 +38,7 @@ from tools.errors import tool_error, truncate
 from tools.paths import WorkspacePathError, display_path, resolve_in_workspace
 from tools.sandbox.base import SandboxError, SandboxPolicy, SandboxProcess
 from tools.spec import RISK_EXEC, RISK_READ, ToolSpec, single_tool
+from tools.execution_core import log_tail, terminal_gate, unsupported_terminal
 from tools.terminals import TERMINAL_CHOICES, build_invocation, terminal_label
 
 _IS_WINDOWS = os.name == "nt"
@@ -230,7 +231,10 @@ class ProcessManager:
         chosen = (terminal or "powershell").strip().lower()
         if chosen not in TERMINAL_CHOICES:
             raise ValueError(f"Unsupported terminal: {terminal}")
-        if sandbox is None or policy is None:
+        gate = terminal_gate(chosen, sandbox, policy)
+        if gate == "sandbox_unsupported":
+            raise SandboxError(gate, f"{chosen} cannot run under the Windows sandbox.")
+        if gate != "run":
             raise SandboxError(
                 "sandbox_unavailable",
                 "No command sandbox is available; the background task was not started.",
@@ -328,9 +332,7 @@ class ProcessManager:
             text = f"…[log exceeds {_MAX_LOG_BYTES // 1000} KB; only the tail was read]…\n{text}"
         lines = text.splitlines()
         limit = max(10, min(int(tail or 200), 5000))
-        if len(lines) > limit:
-            lines = [f"…[{len(lines)} log lines total; showing the last {limit}]…", *lines[-limit:]]
-        return record, "\n".join(lines)
+        return record, log_tail(lines, limit)
 
     def stop(self, process_id: str, timeout: float = 5.0) -> ProcessRecord | None:
         record = self.get(process_id)
@@ -456,18 +458,12 @@ def build_process_tools(ctx: ToolContext, only: set[str] | None = None) -> list:
                 f"Unsupported terminal: {terminal}.",
                 hint="Choose powershell / cmd / gitbash / wsl.",
             )
-        if chosen == "wsl":
-            return tool_error(
-                "sandbox_unsupported",
-                "WSL terminals are not supported under the Windows sandbox: WSL processes do not inherit the restricted token.",
-                hint="Use cmd or PowerShell 7 when the sandbox is active.",
-            )
-        if chosen == "gitbash" and sandbox is not None:
-            return tool_error(
-                "sandbox_unsupported",
-                "Git Bash cannot run under the write-restricted sandbox: MSYS2 creates a named signal pipe whose default security descriptor does not grant the sandbox capability.",
-                hint="Use cmd or PowerShell 7 when the sandbox is active.",
-            )
+        # 后台入口原先误引用未定义的 sandbox，统一使用 ToolContext 检查终端与策略。
+        gate = terminal_gate(chosen, ctx.sandbox, ctx.sandbox_policy)
+        if gate == "sandbox_unsupported":
+            return unsupported_terminal(chosen)
+        if gate != "run":
+            return tool_error(gate, "No command sandbox is available; the command was not run.")
         try:
             record = manager.start(
                 text,

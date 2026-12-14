@@ -36,6 +36,7 @@ from tools.errors import tool_error, truncate
 from tools.paths import WorkspacePathError, display_path, resolve_in_workspace
 from tools.sandbox.base import SandboxError, sandbox_unavailable
 from tools.spec import RISK_EXEC, ToolSpec
+from tools.execution_core import terminal_gate, unsupported_terminal
 from tools.terminals import (
     TERMINAL_CHOICES,
     TerminalUnavailable,
@@ -255,18 +256,12 @@ def build_shell_tools(ctx: ToolContext) -> list:
                 f"Unsupported terminal: {terminal}.",
                 hint="Choose powershell / cmd / gitbash / wsl.",
             )
-        if chosen == "wsl":
-            return tool_error(
-                "sandbox_unsupported",
-                "WSL terminals are not supported under the Windows sandbox: WSL processes do not inherit the restricted token.",
-                hint="Use cmd or PowerShell 7 when the sandbox is active.",
-            )
-        if chosen == "gitbash" and ctx.sandbox is not None:
-            return tool_error(
-                "sandbox_unsupported",
-                "Git Bash cannot run under the write-restricted sandbox: MSYS2 creates a named signal pipe whose default security descriptor does not grant the sandbox capability.",
-                hint="Use cmd or PowerShell 7 when the sandbox is active.",
-            )
+        # 后台入口原先误引用未定义的 sandbox，统一使用 ToolContext 检查终端与策略。
+        gate = terminal_gate(chosen, ctx.sandbox, ctx.sandbox_policy)
+        if gate == "sandbox_unsupported":
+            return unsupported_terminal(chosen)
+        if gate != "run":
+            return tool_error(gate, "No command sandbox is available; the command was not run.")
         try:
             invocation = build_invocation(chosen, text, workdir, sandboxed=ctx.sandbox is not None)
         except TerminalUnavailable as exc:
@@ -284,7 +279,10 @@ def build_shell_tools(ctx: ToolContext) -> list:
             import shlex
 
             command_line = shlex.join([str(item) for item in invocation.argv])
-        env = build_child_env({"PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"})
+        try:
+            env = build_child_env({"PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"})
+        except ValueError:
+            return tool_error("sandbox_unavailable", "Child environment policy failed.")
         try:
             code, stdout_text, stderr_text, cancelled, timed_out, elapsed = _run_process(
                 invocation, command_line, env, float(limit), ctx

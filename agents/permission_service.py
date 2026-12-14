@@ -24,6 +24,7 @@ from typing import Any, Mapping
 
 from config.permission_rules import PermissionRuleset, first_match
 from tools.command_policy import assess_command
+from tools.execution_core import guarded
 from tools.readonly_policy import is_read_only_command
 from tools.registry import capability_for
 
@@ -214,31 +215,26 @@ def evaluate(
     policy = config or PermissionConfig()
     mode = (mode or "build").strip().lower()
 
-    # 1. Denying rules always win, from either source.
-    for ruleset in (project_rules, rules):
-        if ruleset is None:
-            continue
-        rule = first_match(ruleset.deny, tool_name, args)
-        if rule is not None:
-            return _deny(
-                "rule.deny",
-                capability,
-                f"{tool_name} is denied by a permission rule",
-                code="denied_by_rule",
-            )
+    sources = [source for source in (project_rules, rules) if source is not None]
+    denied = any(first_match(source.deny, tool_name, args) is not None for source in sources)
+    asked = not denied and any(first_match(source.ask, tool_name, args) is not None for source in sources)
+    allowed = not denied and not asked and rules is not None and first_match(rules.allow, tool_name, args) is not None
+    safe_command = command_risk is not None and command_risk.level != "elevated"
+    decision = _resolve(tool_name, mode, capability, policy, denied, asked, allowed, safe_command)
+    payload = dict(mode=mode, cap=capability, denied=denied, asked=asked, allowed=allowed,
+                   safe_command=safe_command, auto_high=policy.auto_approve_high_risk)
+    if guarded("permission", payload, decision.rule_id, None) is None:
+        # 原生决策异常或规则优先级不一致时，禁止走免审批或会话授权。
+        return _deny("policy.invalid", capability, "Permission decision failed.", code="blocked_by_policy")
+    return decision
 
-    # 2. Explicit ask rules precede every allowing branch.
-    for ruleset in (project_rules, rules):
-        if ruleset is None:
-            continue
-        rule = first_match(ruleset.ask, tool_name, args)
-        if rule is not None:
-            return _ask(
-                "rule.ask",
-                capability,
-                f"{tool_name} requires approval by a permission rule",
-                session_grant_allowed=False,
-            )
+
+def _resolve(tool_name, mode, capability, policy, denied, asked, allowed, safe_command):
+    if denied:
+        return _deny("rule.deny", capability, f"{tool_name} is denied by a permission rule", code="denied_by_rule")
+    if asked:
+        return _ask("rule.ask", capability, f"{tool_name} requires approval by a permission rule",
+                    session_grant_allowed=False)
 
     # 3. Plan is a gate on top of the other modes; it never widens them.
     gate = _plan_gate(mode, capability)
@@ -253,24 +249,10 @@ def evaluate(
     if mode == "yolo":
         return _allow("mode.yolo", capability, "yolo mode skips approval prompts")
 
-    # 6. Explicit allow rules.
-    if rules is not None:
-        rule = first_match(rules.allow, tool_name, args)
-        if rule is not None:
-            return _allow("rule.allow", capability, f"{tool_name} is allowed by a permission rule")
-
-    # 7. Edit mode allows commands that the command policy does not flag as
-    # elevated; only the elevated subset still asks.
-    if (
-        mode == "edit"
-        and command_risk is not None
-        and command_risk.level != "elevated"
-    ):
-        return _allow(
-            "mode.edit.command",
-            capability,
-            "Edit mode allows commands without elevated risk",
-        )
+    if allowed:
+        return _allow("rule.allow", capability, f"{tool_name} is allowed by a permission rule")
+    if mode == "edit" and safe_command:
+        return _allow("mode.edit.command", capability, "Edit mode allows commands without elevated risk")
 
     # 8. Edit mode accepts the in-workspace edit surface.
     if (

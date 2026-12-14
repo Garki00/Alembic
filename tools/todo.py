@@ -89,6 +89,10 @@ def normalize_todos(raw: list[dict]) -> list[dict]:
 
 
 def render_todos(items: list[dict]) -> str:
+    from agents import native_core
+
+    if native_core.available() and all(isinstance(t.get("content"), str) and isinstance(t.get("status"), str) for t in items):
+        return native_core.request("todos", [items, _STATUS_MARK])
     total = len(items)
     done = sum(1 for item in items if item.get("status") == "completed")
     lines = [f"Todo list: {done}/{total} completed"]

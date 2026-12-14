@@ -469,10 +469,19 @@ class ExtensionManager:
     def _live_server(self, expected):
         with self.lock:
             current = next((s for s in self.servers if s["id"] == expected["id"]), None)
-            if self._closed or current is None or not current["enabled"] or current["status"] != "connected":
-                raise ToolException("MCP server is unavailable or disabled")
+            from tools.execution_core import extension_status
+
             ignored = {"status", "error", "tools", "source"}
-            if {k:v for k,v in current.items() if k not in ignored} != {k:v for k,v in expected.items() if k not in ignored}:
+            # MCP 凭据只在宿主内比较，原生核心仅接收配置是否相同。
+            unchanged = current is not None and (
+                {k: v for k, v in current.items() if k not in ignored}
+                == {k: v for k, v in expected.items() if k not in ignored}
+            )
+            status = extension_status(self._closed, bool(current and current["enabled"]),
+                                      bool(current and current["status"] == "connected"), unchanged)
+            if status == "disabled":
+                raise ToolException("MCP server is unavailable or disabled")
+            if status != "ready":
                 raise ToolException("MCP configuration changed; rebuild the toolset before invoking")
             return copy.deepcopy(current)
 

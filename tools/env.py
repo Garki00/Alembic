@@ -88,15 +88,25 @@ def build_child_env(
         missing, a safe default is added so child processes can still find commands.
     """
     source = os.environ if inherit is None else inherit
-    env = {
-        str(key).upper(): str(value)
-        for key, value in source.items()
-        if is_allowed_name(key) and value is not None
-    }
+    from tools.execution_core import guarded
+
+    # 仅传递名称，未获准的变量值不离开宿主进程。
+    keys = {str(key).upper() for key in source} | {str(key).upper() for key in overrides or {}}
+    data = dict(keys=sorted(keys), allow=sorted(ALLOWED_ENV_KEYS),
+                secrets=sorted(key for key in keys if is_secret_name(key)))
+    selected = guarded("environment", data, sorted(key for key in keys if is_allowed_name(key)), None)
+    if selected is None:
+        raise ValueError("Child environment policy failed.")
+    allowed = set(selected)
+    env = {str(key).upper(): str(value) for key, value in source.items()
+           if str(key).upper() in allowed and value is not None}
     if "PATH" not in env:
         env["PATH"] = os.defpath
     for key, value in (overrides or {}).items():
-        if is_allowed_name(key) and value is not None:
+        # Git 工具只允许显式关闭交互提示，不能从宿主继承提示设置。
+        if key == "GIT_TERMINAL_PROMPT" and value == "0":
+            env[key] = "0"
+        elif str(key).upper() in allowed and value is not None:
             env[str(key).upper()] = str(value)
     from tools.runtimes import add_runtime_path
 

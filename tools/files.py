@@ -24,6 +24,8 @@ from pathlib import Path
 from langchain.tools import tool
 
 from tools.context import ToolContext
+from agents import native_core
+from tools.execution_core import numbered, read_state, replacement
 from tools.errors import tool_error, truncate
 from tools.paths import (
     WorkspacePathError,
@@ -61,6 +63,8 @@ _CHINESE_CHARS = re.compile(r"[\u4e00-\u9fff]")
 
 def _estimate_tokens(text: str) -> int:
     """Estimate model tokens, weighting CJK characters more heavily."""
+    if native_core.available():
+        return native_core.request("file_tokens", text)
     chinese = len(_CHINESE_CHARS.findall(text))
     other = len(text) - chinese
     return (chinese * 2 + other + 2) // 3
@@ -136,7 +140,8 @@ def _check_read(path: Path) -> tuple[str | None, bool]:
     """Check that the file was read before writing. Return (error message, partial read flag)."""
     with _READ_LOCK:
         entry = _READ_STATE.get(str(path))
-    if entry is None:
+    status = read_state(entry, _mtime_ns(path) if entry is not None else None)
+    if status == "read_required":
         return (
             tool_error(
                 "read_required",
@@ -145,8 +150,7 @@ def _check_read(path: Path) -> tuple[str | None, bool]:
             ),
             False,
         )
-    mtime, complete = entry
-    if mtime != _mtime_ns(path):
+    if status == "stale_read":
         return (
             tool_error(
                 "stale_read",
@@ -155,7 +159,7 @@ def _check_read(path: Path) -> tuple[str | None, bool]:
             ),
             False,
         )
-    return None, not complete
+    return None, status == "partial"
 
 
 def _read_text(path: Path) -> str:
@@ -403,17 +407,7 @@ def build_file_read_tools(ctx: ToolContext) -> list:
         else:
             _mark_read(target, complete=initial_read)
 
-        width = len(str(end))
-        body = [f"{index:>{width}}| {lines[index - 1]}" for index in range(start, min(end, total) + 1)]
-        if partial:
-            # The selected view may end mid-line in the character fallback, so
-            # number the displayed lines directly instead of indexing the file.
-            rendered = selected.split("\n")
-            width = len(str(start + len(rendered) - 1))
-            body = [
-                f"{start + index:>{width}}| {line}"
-                for index, line in enumerate(rendered)
-            ]
+        body = numbered(selected, start)
 
         header = (
             f"File: {display_path(ctx.workspace, target)}"
@@ -736,7 +730,10 @@ def build_file_write_tools(ctx: ToolContext) -> list:
         except OSError as exc:
             return tool_error("read_failed", f"Failed to read {path}: {exc}")
 
-        count = text.count(old_string)
+        try:
+            count, updated = replacement(text, old_string, new_string, replace_all)
+        except (ValueError, TypeError):
+            return tool_error("edit_failed", "Could not prepare the replacement.")
         if count == 0:
             return tool_error(
                 "not_found",
@@ -756,7 +753,6 @@ def build_file_write_tools(ctx: ToolContext) -> list:
                 hint="Add surrounding context to make it unique, or pass replace_all=True to replace all occurrences.",
             )
 
-        updated = text.replace(old_string, new_string) if replace_all else text.replace(old_string, new_string, 1)
         try:
             with target.open("w", encoding="utf-8", newline="\n") as handle:
                 handle.write(updated)

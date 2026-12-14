@@ -19,6 +19,7 @@ from typing import Any, Iterable, Mapping, Sequence
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import ToolMessage
 
+from tools.execution_core import route
 from tools.catalog import (
     DEFERRED_TOOL_CALL_NAME,
     TOOL_SEARCH_NAME,
@@ -83,13 +84,14 @@ class ToolExposureMiddleware(AgentMiddleware):
         )
 
     def _direct_denied(self, name: str) -> str | None:
-        if name in self.disallowed:
+        status = route(False, name in self.disallowed, name in self.deferred, False, name in self.by_name)
+        if status == "tool_unavailable_this_turn":
             return tool_error(
                 "tool_unavailable_this_turn",
                 f"{name} cannot run in this turn's runtime.",
                 hint="Use another available capability; do not retry the same call.",
             )
-        if name in self.deferred:
+        if status == "tool_not_loaded":
             hint = (
                 f'Call {TOOL_SEARCH_NAME} with "select:{name}" to load its schema, '
                 f"then call {DEFERRED_TOOL_CALL_NAME} with that name."
@@ -118,7 +120,12 @@ class ToolExposureMiddleware(AgentMiddleware):
                 request.tool_call,
                 tool_error("empty_tool_name", "name must not be empty."),
             )
-        if name not in self.deferred:
+        discovered = self.activation.snapshot() if self.activation is not None else frozenset()
+        tool = self.by_name.get(name)
+        status = route(True, name in self.disallowed, name in self.deferred, name in discovered, tool is not None)
+        if status == "tool_unavailable_this_turn":
+            return self._message(request.tool_call, tool_error(status, "Tool unavailable in this turn."))
+        if status == "not_a_deferred_tool":
             return self._message(
                 request.tool_call,
                 tool_error(
@@ -127,8 +134,7 @@ class ToolExposureMiddleware(AgentMiddleware):
                     hint="Resident tools are called directly; use tools_search to find a deferred capability.",
                 ),
             )
-        discovered = self.activation.snapshot() if self.activation is not None else frozenset()
-        if name not in discovered:
+        if status == "schema_not_loaded":
             return self._message(
                 request.tool_call,
                 tool_error(
@@ -137,8 +143,7 @@ class ToolExposureMiddleware(AgentMiddleware):
                     hint=f'Call {TOOL_SEARCH_NAME} with "select:{name}" first.',
                 ),
             )
-        tool = self.by_name.get(name)
-        if tool is None:
+        if status != "run":
             return self._message(
                 request.tool_call,
                 tool_error(
@@ -190,13 +195,17 @@ class ToolExposureMiddleware(AgentMiddleware):
                 request.tool_call,
                 tool_error("bad_deferred_input", "input must be a JSON object."),
             )
-        if name not in self.deferred:
+        discovered = self.activation.snapshot() if self.activation is not None else frozenset()
+        tool = self.by_name.get(name)
+        status = route(True, name in self.disallowed, name in self.deferred, name in discovered, tool is not None)
+        if status == "tool_unavailable_this_turn":
+            return self._message(request.tool_call, tool_error(status, "Tool unavailable in this turn."))
+        if status == "not_a_deferred_tool":
             return self._message(
                 request.tool_call,
                 tool_error("not_a_deferred_tool", f"{name} is not a deferred tool."),
             )
-        discovered = self.activation.snapshot() if self.activation is not None else frozenset()
-        if name not in discovered:
+        if status == "schema_not_loaded":
             return self._message(
                 request.tool_call,
                 tool_error(
@@ -205,8 +214,7 @@ class ToolExposureMiddleware(AgentMiddleware):
                     hint=f'Call {TOOL_SEARCH_NAME} with "select:{name}" first.',
                 ),
             )
-        tool = self.by_name.get(name)
-        if tool is None:
+        if status != "run":
             return self._message(
                 request.tool_call,
                 tool_error("tool_unavailable", f"{name} is no longer available."),

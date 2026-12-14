@@ -12,7 +12,11 @@ It never runs ``git add -A`` automatically.
 
 from __future__ import annotations
 
+import os
+import shlex
+import shutil
 import subprocess
+from dataclasses import replace
 from typing import Sequence
 
 from langchain.tools import tool
@@ -21,6 +25,8 @@ from tools.context import ToolContext
 from tools.env import build_child_env
 from tools.errors import tool_error, truncate
 from tools.paths import WorkspacePathError, resolve_in_workspace
+from tools.sandbox.base import SandboxError
+from tools.terminals import TerminalInvocation
 from tools.spec import RISK_EXEC, ToolSpec, single_tool
 
 
@@ -42,49 +48,33 @@ def _run_git(ctx: ToolContext, args: Sequence[str], *, timeout: int = 30) -> tup
             "No workspace is available, so Git operations cannot run.",
             hint="Select a workspace directory in the top bar first.",
         )
-    command = ["git", *args]
+    from tools.shell import _run_process
+
+    # 直接 subprocess.run 会绕过工作区受限令牌；和终端工具共用进程树取消及沙盒。
+    if ctx.sandbox is None or ctx.sandbox_policy is None:
+        raise GitError("sandbox_unavailable", "No command sandbox is available for Git.")
+    executable = shutil.which("git")
+    if not executable:
+        raise GitError("git_missing", "The git command was not found on this system.")
+    command = [executable, *args]
+    invocation = TerminalInvocation(argv=command, cwd=str(ctx.workspace))
+    line = subprocess.list2cmdline(command) if os.name == "nt" else shlex.join(command)
     try:
-        completed = subprocess.run(
-            command,
-            cwd=str(ctx.workspace),
-            capture_output=True,
-            timeout=timeout,
-            env=build_child_env({
-                "GIT_TERMINAL_PROMPT": "0",
-                "PYTHONIOENCODING": "utf-8",
-            }),
+        env = build_child_env({"GIT_TERMINAL_PROMPT": "0", "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"})
+        code, out, err, cancelled, timed_out, _ = _run_process(
+            invocation, line, env, timeout, replace(ctx, emit=None)
         )
-    except FileNotFoundError as exc:
-        raise GitError(
-            "git_missing",
-            "The git command was not found on this system.",
-            hint="Install Git and make sure it is on PATH.",
-        ) from exc
-    except subprocess.TimeoutExpired as exc:
-        raise GitError(
-            "git_timeout",
-            f"The Git command did not finish within {timeout}s.",
-            hint="The repository may be large or waiting for input; try running it once manually in a terminal.",
-        ) from exc
-    except OSError as exc:
+    except SandboxError as exc:
+        raise GitError(exc.code, exc.message, hint=exc.hint) from exc
+    except (ValueError, OSError) as exc:
         raise GitError("git_failed", f"Cannot start Git: {exc}.") from exc
-
-    return (
-        int(completed.returncode),
-        _decode(completed.stdout),
-        _decode(completed.stderr),
-    )
-
-
-def _decode(raw: bytes) -> str:
-    if not raw:
-        return ""
-    for encoding in ("utf-8", "gbk"):
-        try:
-            return raw.decode(encoding)
-        except (UnicodeDecodeError, LookupError):
-            continue
-    return raw.decode("utf-8", errors="replace")
+    if cancelled:
+        raise GitError("cancelled", "Git operation cancelled.")
+    if timed_out:
+        raise GitError("git_timeout", f"The Git command did not finish within {timeout}s.")
+    if code is None:
+        raise GitError("git_failed", "Git did not report an exit code.")
+    return code, out, err
 
 
 def _ensure_repo(ctx: ToolContext) -> None:
@@ -105,15 +95,9 @@ def _status_lines(ctx: ToolContext) -> tuple[str, list[str]]:
             "git_status_failed",
             f"git status failed: {err.strip() or out.strip() or 'unknown error'}",
         )
-    lines = out.splitlines()
-    branch = ""
-    changes: list[str] = []
-    for line in lines:
-        if line.startswith("## "):
-            branch = line[3:].strip()
-        elif line.strip():
-            changes.append(line)
-    return branch, changes
+    from tools.execution_core import git_status
+
+    return git_status(out.splitlines())
 
 
 def _status_label(code: str) -> str:
@@ -196,7 +180,10 @@ def build_git_tools(ctx: ToolContext, only: set[str] | None = None) -> list:
         else:
             args += ["--", "."]
 
-        code, out, err = _run_git(ctx, args)
+        try:
+            code, out, err = _run_git(ctx, args)
+        except GitError as exc:
+            return tool_error(exc.code, exc.message, hint=exc.hint)
         if code != 0:
             return tool_error(
                 "git_diff_failed",

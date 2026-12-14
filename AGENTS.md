@@ -19,6 +19,7 @@
 | `config/` | 环境变量与路径解析、数据目录迁移、供应商/工具/工作区/偏好/提示词/角色持久化 |
 | `prompts/` | 分层系统提示词（`sections/` + `builder.py`）、角色模式提示词（`role.py`）、项目上下文加载、Git 快照、ReAct 模板 |
 | `tools/` | 工具实现与注册表、路径与命令策略、终端与进程、`tools/sandbox/` 命令沙盒 |
+| `rust/backend/` | 独立纯 Rust 后端。新迁移在这里实现，工具通过 `src/tools/mod.rs` 注册。父目录 `rust/src/` 是既有 Python 兼容库 |
 | `web/` | FastAPI：`/api` 路由、SSE、审批与提问中继、后台任务事件、鉴权 |
 | `extensions/` | 原生插件、MCP 服务器、Skills 的发现与配置 |
 | `frontend/` | Vue 3 + Vite + TypeScript + Pinia 界面 |
@@ -44,6 +45,7 @@
 | 仅前端 | `cd frontend; npm run dev` |
 | 前端类型检查与生产构建 | `cd frontend; npm run build`（`vue-tsc --noEmit && vite build`） |
 | 后端测试 | `.\.venv\Scripts\python.exe -m unittest discover -s tests -p "*_test.py"` |
+| 独立 Rust 后端测试 | `cargo test --manifest-path rust/backend/Cargo.toml --locked --offline`（首次先运行 `cargo fetch --manifest-path rust/backend/Cargo.toml --locked`） |
 | 可移植运行时下载 / 离线校验 | `.\.venv\Scripts\python.exe scripts\provision_runtimes.py` / `--offline --verify` |
 | 重置配置（保留会话） | `.\scripts\reset-config.ps1 -DryRun` / `-Backup` / `-IncludeSessions` / `-Force` |
 | 构建 Windows 安装包 | `packaging\build-release.cmd` 或 `powershell -ExecutionPolicy Bypass -File packaging\build-release.ps1` |
@@ -62,6 +64,8 @@
 - 提交前检查 `git status`，确认没有把密钥、`data/`、`memory/`、`runtimes/`、`dist/` 或本机日志带进变更。
 
 ## 后端边界
+
+- 纯 Rust 迁移以独立进程在无 Python 环境下完成真实调用为验收条件。新增实现和测试放在 `rust/backend/`。不通过调用 Python、扩展旧 DLL 或仅新增同名文件计算迁移进度。Python 版继续维护既有运行链，正式切换前不得混用两个后端写入同一份数据。
 
 - 后端只提供 JSON 与 SSE，不提供 HTML/静态资源。不要在 `web/server.py` 挂 `StaticFiles` 或返回 `index.html`；桌面版由 `desktop/frontend-server.js` 提供前端并反代 `/api`。
 - 工具清单只有一处：各工具模块里的 `TOOL_ENTRIES`（`ToolSpec` 声明与实现放在同一文件），`tools/registry.py` 只按固定顺序汇总为 `TOOL_SPECS`。前端设置面板、CLI、网页对话都从它派生，不在其他位置另写工具名或工具描述列表。
@@ -190,6 +194,6 @@
 - `docs/packaging.md`：安装包结构、构建、安装/卸载与故障排查。
 - `docs/models.md`：上游协议（含 Responses）、模型类型、生图工具与图片事件。
 - `docs/subagents.md`：子代理类型、运行语义、事件与接口。
-- `docs/rust-core-migration.md`：Python 后端到 Rust 的绞杀者迁移计划（Rust 网关 + 逐路由接管，目标是产出可分发的 Rust 单二进制）；含第 8.2 节发布前检查清单。改核心实现语言、进程契约、路由、数据文件所有权或数据格式版本时同步。
+- `docs/rust-core-migration.md`：独立纯 Rust 后端迁移计划、当前工具进度、进程契约和发布验收。改核心实现语言、进程契约、路由、数据文件所有权或数据格式版本时同步。
 - `docs/extensions.md`：插件、MCP 与 Skills；`docs/runtimes.md`：内置运行时版本与校验。
 - 接口、工具或安装步骤变化时同步对应文档；工具清单以各模块的 `TOOL_ENTRIES` 为准，由 `tools/registry.py` 汇总，不在多处维护副本。

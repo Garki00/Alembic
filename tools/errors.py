@@ -43,6 +43,14 @@ def truncate(text: str, max_chars: int, *, keep_tail: bool = False) -> str:
 
     head_budget = max_chars if not keep_tail else int(max_chars * 0.7)
     tail_budget = max_chars - head_budget if keep_tail else 0
+    from agents import native_core
+
+    if native_core.available():
+        try:
+            return native_core.request("truncate", [text, head_budget, tail_budget])
+        except UnicodeEncodeError:
+            # 文件系统返回的孤立代理码点无法表示为 UTF-8。
+            pass
     omitted = len(text) - head_budget - tail_budget
     marker = f"\n…[truncated: {len(text)} characters total, {omitted} omitted]…"
 

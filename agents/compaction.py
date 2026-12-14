@@ -46,6 +46,8 @@ from langchain_core.messages import (
     ToolMessage,
 )
 
+from agents.token_core import native_boundary
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -366,6 +368,19 @@ def select_shadow_start(
     if not messages:
         return 0
     start = max(min_start, len(messages) - max(1, keep_recent))
+    return _align_tail(messages, start, min_start, prefer_human)
+
+
+def _role_tag(message: BaseMessage) -> int:
+    return 2 if isinstance(message, ToolMessage) else int(_is_human(message))
+
+
+def _align_tail(messages, start, min_start, prefer_human):
+    if start <= min_start:
+        return min_start
+    aligned = native_boundary(messages, start, min_start, prefer_human, _role_tag)
+    if aligned is not None:
+        return aligned
     while start > min_start and isinstance(messages[start], ToolMessage):
         start -= 1
     if prefer_human and start > min_start:
@@ -410,20 +425,7 @@ def select_shadow_start_by_budget(
         total += tokens
         start = index
     start = min(max(start, min_start), len(messages) - 1)
-    while start > min_start and isinstance(messages[start], ToolMessage):
-        start -= 1
-    if prefer_human and start > min_start:
-        nxt = next(
-            (
-                index
-                for index in range(start, len(messages))
-                if _is_human(messages[index])
-            ),
-            None,
-        )
-        if nxt is not None and nxt > start:
-            start = nxt
-    return max(start, min_start)
+    return _align_tail(messages, start, min_start, prefer_human)
 
 
 # ---------------------------------------------------------------------------

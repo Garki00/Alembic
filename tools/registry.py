@@ -177,17 +177,18 @@ def build_tools(
         build_deferred_tool_call,
     )
 
-    names = expand_enabled_names(enabled)
+    from tools.execution_core import registration
+
+    snapshot = TOOL_SPECS.copy()
+    rows = [(name, spec.name == TOOL_SEARCH_NAME, spec.builder is not None)
+            for name, spec in snapshot.items()]
+    ordinary, consumers = registration(rows, expand_enabled_names(enabled))
     configured = configs or {}
     built: list = []
-    meta: list[tuple[ToolSpec, dict]] = []
-    for name, spec in tuple(TOOL_SPECS.items()):
-        if name not in names or spec.builder is None:
-            continue
+    meta = [(snapshot[name], _config_for(name, configured)) for name in consumers]
+    for name in ordinary:
+        spec = snapshot[name]
         config = _config_for(name, configured)
-        if spec.name == TOOL_SEARCH_NAME:
-            meta.append((spec, config))
-            continue
         try:
             built.extend(spec.builder(config, ctx))
         except Exception:  # one entry failing to assemble must not break the whole turn

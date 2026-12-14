@@ -406,6 +406,13 @@ class ManagerTest(unittest.TestCase):
         self.assertNotIn("send_message", task["allowed_tools"])
         self.assertIn("read_file", task["allowed_tools"])
 
+    def test_child_surface_cannot_expand_on_native_failure(self):
+        with patch("agents.native_core.available", return_value=True), patch(
+            "agents.native_core.request", return_value=["agent", "read_file", "write_file"]
+        ):
+            profile = find_profile(load_profiles(), GENERAL_PURPOSE)
+            self.assertEqual(profile.child_tools(["read_file", "agent"]), ())
+
     def test_unknown_profile_returns_error(self) -> None:
         manager = build_manager(self.tmp, FakeSession(["unused"]))
         result = manager.bind(launch_context(self.tmp)).run(

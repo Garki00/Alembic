@@ -20,15 +20,18 @@ from tools.spec import RISK_EXEC, SIDE_EFFECT_SYSTEM, ToolSpec
 
 def _denied_root(root: Path) -> bool:
     """Reject a whole drive and the Windows system tree; subdirectories stay allowed."""
-    if root.parent == root:
-        return True
-    windows = Path(os.environ.get("WINDIR", r"C:\Windows")).resolve()
+    from tools.execution_core import guarded
+
     try:
-        if root == windows or windows in root.parents:
-            return True
-    except OSError:
-        pass
-    return False
+        windows = Path(os.environ.get("WINDIR", r"C:\Windows")).resolve()
+        parents = list(root.parents)
+        allowed = root.parent != root and root != windows and windows not in parents
+        data = dict(root=os.path.normcase(str(root)), windows=os.path.normcase(str(windows)),
+                    parents=[os.path.normcase(str(path)) for path in parents])
+        return not guarded("grant", data, allowed, False)
+    except (OSError, RuntimeError):
+        # 无法解析系统目录时，不能确认授权范围安全。
+        return True
 
 
 def build_sandbox_access_tools(ctx: ToolContext):

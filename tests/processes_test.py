@@ -38,6 +38,11 @@ class ProcessToolsTest(unittest.TestCase):
         self.tools = {tool.name: tool for tool in build_process_tools(ctx)}
         self.addCleanup(self.manager.cleanup)
 
+    def test_background_rejects_unsupported_sandbox_terminals(self):
+        for terminal in ("gitbash", "wsl"):
+            result = self.tools["start_process"].invoke({"command": "echo hi", "terminal": terminal})
+            self.assertIn("[sandbox_unsupported]", result)
+
     def start_job(self) -> str:
         (self.root / "job.py").write_text(
             "import time\nprint('ready', flush=True)\ntime.sleep(30)\n",

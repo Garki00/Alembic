@@ -63,12 +63,16 @@ powershell -ExecutionPolicy Bypass -File packaging\build-release.ps1
 
 ## 数据与安全
 
+Git 状态、差异和提交工具与终端命令共用工作区沙盒。没有可用沙盒时，Git 工具也会拒绝执行。
+
 - 应用配置和对话默认存到当前用户的数据目录。Windows 使用 `%APPDATA%\Alembic`，macOS 使用 `~/Library/Application Support/Alembic`，Linux 使用 `$XDG_DATA_HOME/Alembic`（默认 `~/.local/share/Alembic`）。可用 `ALEMBIC_HOME` 覆盖。
 - API 默认监听本机回环地址。对外提供服务前，应配置访问令牌、限制监听地址和 CORS 来源，并使用受保护的传输层。
 - Windows 命令沙盒将写入限制在工作区和任务临时目录。读取与网络仍受宿主系统权限约束。没有可用沙盒时，命令执行会被拒绝。
 - 原生插件和 MCP 服务器属于受信扩展。请审查来源，并保护 API Key、扩展凭据和会话数据。
 
 ## 开发与文档
+
+[独立 Rust 后端](docs/rust-core-migration.md) 已支持通过标准输入调用首批只读文件工具。当前桌面应用仍使用 Python 后端。
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p "*_test.py"

@@ -58,6 +58,12 @@ class EnvPolicyTest(unittest.TestCase):
         self.assertIn("PATH", env)
         self.assertTrue(env["PATH"])
 
+    def test_git_only_accepts_explicit_prompt_disable(self):
+        key = "GIT_TERMINAL_PROMPT"
+        self.assertNotIn(key, build_child_env(inherit={key: "1"}))
+        self.assertNotIn(key, build_child_env({key: "1"}, inherit={}))
+        self.assertEqual(build_child_env({key: "0"}, inherit={})[key], "0")
+
     def test_name_classification(self):
         self.assertTrue(is_secret_name("OPENAI_API_KEY"))
         self.assertTrue(is_secret_name("SESSION_TOKEN"))

@@ -72,6 +72,8 @@ def greet(arguments, ctx, config):
 
 ## MCP 服务器
 
+每次调用前，宿主重新核对服务器是否启用、连接是否有效以及配置是否变化。源码版加载 Rust 库时，原生校验仅接收布尔状态，不接收服务器密钥。状态不一致或校验失败时拒绝调用。
+
 支持官方 Python MCP SDK 的 **stdio、Streamable HTTP、SSE** 三种传输。可以在界面添加服务器，也可以在 MCP 安装目录中放置任意 `*.json` 文件，其顶层采用 `mcpServers` 映射：
 
 ```json

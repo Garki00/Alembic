@@ -1,0 +1,283 @@
+use crate::{Result, ToolError};
+use cap_std::{
+    ambient_authority,
+    fs::{Dir, File, Metadata},
+};
+use std::{
+    env, fs, io,
+    path::{Component, Path, PathBuf},
+};
+
+/// A single read-only workspace. All file handles are opened relative to its directory.
+pub struct Workspace {
+    dir: Dir,
+    root: PathBuf,
+    original: PathBuf,
+    home: PathBuf,
+}
+
+pub(crate) struct Entry {
+    pub path: PathBuf,
+    pub metadata: Metadata,
+}
+
+impl Entry {
+    pub fn name(&self) -> String {
+        self.path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    }
+    pub fn display(&self) -> String {
+        if self.path.as_os_str().is_empty() {
+            ".".into()
+        } else {
+            self.path.to_string_lossy().replace('\\', "/")
+        }
+    }
+}
+
+fn config_error() -> ToolError {
+    ToolError::new(
+        "invalid_workspace",
+        "Cannot establish the workspace boundary.",
+    )
+}
+fn protected() -> ToolError {
+    ToolError::new("protected_path", "Access to a protected path is denied.")
+}
+fn escape() -> ToolError {
+    ToolError::new(
+        "path_escape",
+        "The path is outside the workspace or traverses a link.",
+    )
+}
+fn access_error(error: io::Error) -> ToolError {
+    match error.kind() {
+        io::ErrorKind::NotFound => ToolError::new("not_found", "Path not found."),
+        io::ErrorKind::NotADirectory => ToolError::new("not_a_directory", "Expected a directory."),
+        _ => ToolError::new("read_failed", "Cannot access workspace entry."),
+    }
+}
+
+fn variable(name: &str) -> Option<PathBuf> {
+    env::var_os(name)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+fn app_home() -> Result<PathBuf> {
+    let user = || env::home_dir().ok_or_else(config_error);
+    let raw = if let Some(path) = variable("ALEMBIC_HOME").or_else(|| variable("SMART_AGENT_HOME"))
+    {
+        if let Ok(rest) = path.strip_prefix("~") {
+            user()?.join(rest)
+        } else {
+            path
+        }
+    } else if cfg!(windows) {
+        match variable("APPDATA") {
+            Some(p) => p,
+            None => user()?.join("AppData/Roaming"),
+        }
+        .join("Alembic")
+    } else if cfg!(target_os = "macos") {
+        user()?.join("Library/Application Support/Alembic")
+    } else {
+        match variable("XDG_DATA_HOME") {
+            Some(p) => p,
+            None => user()?.join(".local/share"),
+        }
+        .join("Alembic")
+    };
+    // 用户数据目录可能尚未创建。只解析已有祖先，不为查询创建目录。
+    let full = std::path::absolute(raw).map_err(|_| config_error())?;
+    for base in full.ancestors() {
+        match fs::canonicalize(base) {
+            Ok(existing) => {
+                let suffix = full.strip_prefix(base).map_err(|_| config_error())?;
+                if suffix
+                    .components()
+                    .any(|p| !matches!(p, Component::Normal(_)))
+                {
+                    return Err(config_error());
+                }
+                return Ok(existing.join(suffix));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(config_error()),
+        }
+    }
+    Err(config_error())
+}
+
+fn comparable(path: &Path) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(path.to_string_lossy().to_lowercase())
+    } else {
+        path.to_owned()
+    }
+}
+
+fn sensitive(name: &str) -> bool {
+    let name = name.to_lowercase();
+    matches!(
+        name.as_str(),
+        ".ssh"
+            | ".aws"
+            | ".kube"
+            | ".gnupg"
+            | ".docker"
+            | ".netrc"
+            | ".npmrc"
+            | ".pypirc"
+            | "credentials"
+            | "id_rsa"
+            | "id_dsa"
+            | "id_ecdsa"
+            | "id_ed25519"
+            | ".env"
+    ) || name.starts_with("id_rsa.")
+        || name.starts_with("id_ed25519.")
+        || (name.starts_with(".env.")
+            && ![".example", ".sample", ".template", ".dist"]
+                .iter()
+                .any(|s| name.ends_with(s)))
+        || [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"]
+            .iter()
+            .any(|s| name.ends_with(s))
+}
+
+fn check_name(name: &str) -> Result<()> {
+    if name.contains(['\0', ':', '\\']) || name.ends_with(['.', ' ']) {
+        return Err(escape());
+    }
+    if sensitive(name) {
+        return Err(protected());
+    }
+    #[cfg(windows)]
+    {
+        let stem = name
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        if matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        ) || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit())
+        {
+            return Err(protected());
+        }
+    }
+    Ok(())
+}
+
+fn linked(meta: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use cap_std::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+impl Workspace {
+    pub fn open(root: PathBuf) -> Result<Self> {
+        if root.as_os_str().is_empty() {
+            return Err(config_error());
+        }
+        let original = std::path::absolute(root).map_err(|_| config_error())?;
+        let root = fs::canonicalize(&original).map_err(|_| config_error())?;
+        let home = comparable(&app_home()?);
+        if comparable(&root).starts_with(&home) {
+            return Err(protected());
+        }
+        let dir = Dir::open_ambient_dir(&root, ambient_authority()).map_err(|_| config_error())?;
+        Ok(Self {
+            dir,
+            root,
+            original,
+            home,
+        })
+    }
+
+    pub(crate) fn resolve(&self, raw: &str) -> Result<Entry> {
+        let input = Path::new(raw);
+        let relative = if input.is_absolute() {
+            input
+                .strip_prefix(&self.original)
+                .or_else(|_| input.strip_prefix(&self.root))
+                .map_err(|_| escape())?
+        } else {
+            input
+        };
+        let mut path = PathBuf::new();
+        let mut metadata = self.dir.dir_metadata().map_err(access_error)?;
+        for component in relative.components() {
+            let part = match component {
+                Component::CurDir => continue,
+                Component::Normal(name) => name,
+                _ => return Err(escape()),
+            };
+            let name = part.to_str().ok_or_else(escape)?;
+            check_name(name)?;
+            path.push(part);
+            if comparable(&self.root.join(&path)).starts_with(&self.home) {
+                return Err(protected());
+            }
+            metadata = self.dir.symlink_metadata(&path).map_err(access_error)?;
+            if linked(&metadata) {
+                return Err(escape());
+            }
+            #[cfg(windows)]
+            if name.contains('~') {
+                // 8.3 短文件名不能成为绕过凭据文件名检查的别名。
+                let canonical = fs::canonicalize(self.root.join(&path)).map_err(access_error)?;
+                if comparable(&canonical) != comparable(&self.root.join(&path)) {
+                    return Err(protected());
+                }
+            }
+        }
+        if !metadata.is_file() && !metadata.is_dir() {
+            return Err(protected());
+        }
+        Ok(Entry { path, metadata })
+    }
+
+    pub(crate) fn file(&self, entry: &Entry) -> Result<File> {
+        if !entry.metadata.is_file() {
+            return Err(ToolError::new("is_directory", "Expected a regular file."));
+        }
+        self.dir.open(&entry.path).map_err(access_error)
+    }
+
+    pub(crate) fn children(&self, entry: &Entry) -> Result<Vec<Entry>> {
+        if !entry.metadata.is_dir() {
+            return Err(ToolError::new("not_a_directory", "Expected a directory."));
+        }
+        let entries = if entry.path.as_os_str().is_empty() {
+            self.dir.entries()
+        } else {
+            self.dir.read_dir(&entry.path)
+        }
+        .map_err(access_error)?;
+        let mut children = Vec::new();
+        for item in entries {
+            let path = entry.path.join(item.map_err(access_error)?.file_name());
+            if let Some(raw) = path.to_str()
+                && let Ok(child) = self.resolve(raw)
+            {
+                children.push(child)
+            }
+        }
+        children.sort_by_cached_key(|e| (!e.metadata.is_dir(), e.name().to_lowercase(), e.name()));
+        Ok(children)
+    }
+}

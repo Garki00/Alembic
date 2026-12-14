@@ -167,6 +167,19 @@ def _find_block(lines: list[str], block: list[str], start: int) -> int | None:
         return max(0, min(start, len(lines)))
     start = max(0, min(start, max(0, len(lines) - len(block))))
     span = len(block)
+    from agents import native_core
+
+    if native_core.available():
+        # Python 集合的候选顺序决定等距匹配时编辑哪一处，跨语言保留该顺序。
+        candidates = [i for offset in range(61) for i in {start - offset, start + offset}
+                      if 0 <= i <= len(lines) - span]
+        try:
+            index = native_core.request("find_block", [lines, block, candidates])
+        except (TypeError, ValueError):
+            return None
+        if type(index) is int and 0 <= index <= len(lines) - span and lines[index:index + span] == block:
+            return index
+        return None
     for offset in range(0, 61):
         for candidate in {start - offset, start + offset}:
             if candidate < 0 or candidate + span > len(lines):
