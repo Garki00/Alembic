@@ -67,6 +67,8 @@ $env:ELECTRON_BUILDER_BINARIES_MIRROR = "https://npmmirror.com/mirrors/electron-
 $env:npm_config_cache = "$PWD\.tmp\npm-cache"
 ```
 
+构建后端的 Python 需支持 `tkinter`。PyInstaller 会随后端收集 Tcl/Tk，供插件目录和工作区目录选择器使用。
+
 后端通过 `scripts/provision_runtimes.py` 下载锁定版本的 Node / Python / pnpm，缓存在
 `.tmp/runtime-downloads`，版本与哈希见 `packaging/runtimes.lock.json` 和
 [runtimes.md](runtimes.md)。

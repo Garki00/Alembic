@@ -63,7 +63,8 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter", "matplotlib", "pytest"],
+    # 插件和工作区目录选择器依赖 tkinter，排除它会导致打包后接口返回 501。
+    excludes=["matplotlib", "pytest"],
     noarchive=False,
 )
 
