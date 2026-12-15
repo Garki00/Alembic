@@ -31,8 +31,18 @@ impl Workspace {
             return Err(escape());
         }
         check_name(name)?;
+        self.save_asset(&[".alembic", "attachments", sid], name, data)
+    }
+    pub(crate) fn generated(&self, data: &[u8]) -> Result<V> {
+        let mime = image_type(data)?;
+        self.save_asset(&[".alembic", "generated"], &format!("image.{mime}"), data)
+    }
+    fn save_asset(&self, parts: &[&str], name: &str, data: &[u8]) -> Result<V> {
+        if !self.still_bound() {
+            return Err(escape());
+        }
         let mut dir = PathBuf::new();
-        for piece in [".alembic", "attachments", sid] {
+        for piece in parts {
             dir.push(piece);
             let raw = dir.to_str().ok_or_else(escape)?;
             match self.resolve(raw) {
@@ -61,7 +71,7 @@ impl Workspace {
             json!({"path":path.to_string_lossy().replace('\\',"/"),"size":data.len(),"name":name,"kind":kind(name)}),
         )
     }
-    pub(crate) fn image_url(&self, e: &Entry) -> Result<String> {
+    pub(crate) fn image_data(&self, e: &Entry) -> Result<(&'static str, Vec<u8>)> {
         let mut data = vec![];
         self.file(e)?
             .take(8_000_001)
@@ -70,17 +80,10 @@ impl Workspace {
         if data.len() > 8_000_000 {
             return Err(ToolError::new("image_too_large", "Image exceeds 8 MB."));
         }
-        let mime = if data.starts_with(b"\x89PNG\r\n\x1a\n") {
-            "png"
-        } else if data.starts_with(b"\xff\xd8\xff") {
-            "jpeg"
-        } else if data.starts_with(b"GIF8") {
-            "gif"
-        } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
-            "webp"
-        } else {
-            return Err(ToolError::new("bad_image", "Unsupported image."));
-        };
+        Ok((image_type(&data)?, data))
+    }
+    pub(crate) fn image_url(&self, e: &Entry) -> Result<String> {
+        let (mime, data) = self.image_data(e)?;
         Ok(format!(
             "data:image/{mime};base64,{}",
             STANDARD.encode(data)
@@ -120,4 +123,18 @@ impl Workspace {
         );
         Ok((lines.join("\n"), urls))
     }
+}
+fn image_type(data: &[u8]) -> Result<&'static str> {
+    let mime = if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "png"
+    } else if data.starts_with(b"\xff\xd8\xff") {
+        "jpeg"
+    } else if data.starts_with(b"GIF8") {
+        "gif"
+    } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
+        "webp"
+    } else {
+        return Err(ToolError::new("bad_image", "Unsupported image."));
+    };
+    Ok(mime)
 }

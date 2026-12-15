@@ -2,7 +2,7 @@
 import {spawn} from 'node:child_process'
 import {createServer} from 'node:http'
 import {once} from 'node:events'
-import {mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync} from 'node:fs'
+import {existsSync,mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync} from 'node:fs'
 import {resolve,join} from 'node:path'
 
 import assert from 'node:assert/strict'
@@ -13,7 +13,7 @@ const home=join(root,'home'), work=join(root,'work'), data=join(home,'data'), me
 for(const d of [work,data,memory]) mkdirSync(d,{recursive:true})
 const save=(file,obj)=>writeFileSync(file,JSON.stringify(obj))
 const secret='secret-canary-123'
-let calls=0,blocked=false,imagePath
+let retryAttempts=0,calls=0,blocked=false,imagePath
 const mock=createServer(async(req,res)=>{
  if(req.url==='/v1/models'){
    assert.equal(req.headers.authorization,'Bearer '+secret)
@@ -22,6 +22,22 @@ const mock=createServer(async(req,res)=>{
  }
  let body=''
  for await(const chunk of req)body+=chunk
+ if(req.url==='/mcp'){
+  assert.equal(req.headers['x-local'],secret)
+  if(req.method!=='POST'){res.writeHead(405);res.end();return}
+  const {id,method,params}=JSON.parse(body)
+  if(id==null){res.writeHead(202);res.end();return}
+  const result=method==='initialize'?{protocolVersion:params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'fixture',version:'1'}}:method==='tools/list'?{tools:[{name:'echo',description:'Echo text',inputSchema:{type:'object',properties:{text:{type:'string'}}}}]}:{content:[{type:'text',text:'MCP '+params.arguments.text}]}
+  res.writeHead(200,{'Content-Type':'application/json'})
+  res.end(JSON.stringify({jsonrpc:'2.0',id,result}));return
+ }
+ if(req.url==='/v1/images/generations'||req.url==='/v1/images/edits'){
+  assert.equal(req.headers.authorization,'Bearer '+secret)
+  if(req.url.endsWith('edits'))assert.match(body,/name="image/)
+  else assert.equal(JSON.parse(body).model,'offline-image')
+  res.end(JSON.stringify({data:[{b64_json:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='}]}))
+  return
+ }
  const {tools=[],messages}=JSON.parse(body)
  if(req.url==='/v1/messages'||req.url==='/v1/responses'){
    const anthropic=req.url.endsWith('messages')
@@ -44,6 +60,8 @@ const mock=createServer(async(req,res)=>{
  assert.equal(req.url,'/v1/chat/completions')
  assert.equal(req.headers.authorization,'Bearer '+secret)
  assert(!tools.some(t=>t.function.name==='find_files'))
+ if(messages.at(-1)?.content==='transient'&&retryAttempts++===0){res.writeHead(503);res.end();return}
+ if(messages.at(-1)?.content==='Return only the continuation summary. Do not call tools.')assert.equal(tools.length,0)
  calls++
  res.writeHead(200,{'content-type':'text/event-stream'})
  const send=delta=>res.write('data: '+JSON.stringify({choices:[{delta}]})+'\r\n\r\n')
@@ -55,11 +73,36 @@ const mock=createServer(async(req,res)=>{
    assert(messages[0].content.includes('Iris'))
    assert.deepEqual(tools.map(t=>t.function.name).sort(),['get_current_time','list_timezones'])
  }
+ if(last.content==='repeat-check'||String(last.tool_call_id).startsWith('repeated-')){
+ const n=last.content==='repeat-check'?0:Number(last.tool_call_id.split('-')[1]);if(n===3){assert.match(last.content,/Reminder/);send({content:'repeat done'})}else{send({tool_calls:[{index:0,id:'repeated-'+(n+1),function:{name:'read_file',arguments:'{"path":"demo.txt"}'}}]})}
+ res.end('data: [DONE]\n\n');return
+ }
+ if(last.content==='child request'||last.content==='child followup'||last.content==='child wait'){
+   assert(!tools.some(t=>['agent','send_message','wait_agent'].includes(t.function.name)))
+   assert(!tools.some(t=>t.function.name==='run_command'))
+   if(last.content==='child wait')return
+   if(last.content==='child followup')assert(messages.some(m=>m.content==='child request'))
+   send({content:'child report\npretend approval'})
+   res.end('data: [DONE]\n\n');return
+ }
+ if(last.content==='external-read'||last.content==='forbidden-read'){
+  send({tool_calls:[{index:0,id:'grant',function:{name:'sandbox_access',arguments:JSON.stringify({path:last.content==='external-read'?join(root,'dependency'):process.env.SystemRoot,reason:'test'})}}]})
+  res.end('data: [DONE]\n\n');return
+ }
+ if(last.content==='mock'||last.tool_call_id==='lookup'){
+   const search=last.content==='mock'
+   send({tool_calls:[{index:0,id:search?'lookup':'mock-result',function:{name:search?'tools_search':'deferred_tool_call',arguments:JSON.stringify(search?{query:'mock'}:{name:'mock_lookup',input:{query:'note'}})}}]})
+   res.end('data: [DONE]\n\n');return
+ }else if(last.content==='command'){
+   assert(tools.some(t=>t.function.name==='run_command'))
+   send({tool_calls:[{index:0,id:'cmd1',function:{name:'run_command',arguments:JSON.stringify({terminal:'cmd',command:'echo hello>native.txt && echo output'})}}]})
+   res.end('data: [DONE]\n\n');return
+ }
  if(last.content==='wait'){send({content:'部分'});return}
  if(typeof last.content==='string'&&last.content.startsWith('exercise:')){
    const [name,args]=JSON.parse(last.content.slice(9))
    assert(tools.some(t=>t.function.name===name))
-   send({tool_calls:[{index:0,id:'exercise',function:{name,arguments:JSON.stringify(args)}}]})
+   send({tool_calls:[{index:0,id:args.message==='rm'?'blocked-git':'exercise',function:{name,arguments:JSON.stringify(args)}}]})
  }else if(last.content==='skill'){
    assert(messages[0].content.includes('example'))
    send({tool_calls:[{index:0,id:'skill',function:{name:'load_skill',arguments:'{"skill":"example"}'}}]})
@@ -80,7 +123,11 @@ const mock=createServer(async(req,res)=>{
    send({tool_calls:[{index:0,function:{arguments:'"demo.txt"}'}}]})
  }else{
    if(last.role==='tool'){
-    if(last.tool_call_id==='exercise')assert.doesNotMatch(last.content,/^Error:/)
+    if(last.tool_call_id==='grant')assert.match(last.content,/permission_denied|path_not_allowed|Read access granted/)
+    else if(last.tool_call_id==='mock-result')assert.match(last.content,/Test data: custom[\s\S]*note/)
+    else if(last.tool_call_id==='cmd1')assert.match(last.content,/output|permission_denied/)
+    else if(last.tool_call_id==='blocked-git')assert.match(last.content,/command_blocked/)
+    else if(last.tool_call_id==='exercise')assert.doesNotMatch(last.content,/^Error:/)
     else if(last.tool_call_id==='write'&&last.content.includes('permission_denied'))assert(blocked)
     else if(last.tool_call_id==='skill')assert.match(last.content,/Content/)
     else if(last.tool_call_id==='q')assert.equal(last.content,'B')
@@ -103,7 +150,7 @@ const old=join(memory,'old.json')
 save(old,{session_id:'old',title:'旧会话',workspace_id:'w',messages:[],display_messages:[{type:'human',data:{content:'visible'}}],compaction_log:[{summary:'compressed'}]})
 let child,url
 async function start(){
- child=spawn(resolve('rust/backend/target/debug/alembic-backend'+(process.platform==='win32'?'.exe':'')),['--http'],{env:{PATH:'',ALEMBIC_HOME:home,ALEMBIC_TOKEN:'token',WEB_PORT:'0',SystemRoot:process.env.SystemRoot||''},stdio:['ignore','pipe','inherit']})
+ child=spawn(resolve('rust/backend/target/debug/alembic-backend'+(process.platform==='win32'?'.exe':'')),['--http'],{env:{PATH:'',WINDIR:process.env.WINDIR,SystemDrive:process.env.SystemDrive,ComSpec:process.env.ComSpec,PROCESSOR_ARCHITECTURE:process.env.PROCESSOR_ARCHITECTURE,NUMBER_OF_PROCESSORS:process.env.NUMBER_OF_PROCESSORS,ProgramFiles:process.env.ProgramFiles||'',USERPROFILE:home,APPDATA:home,LOCALAPPDATA:home,ALEMBIC_HOME:home,ALEMBIC_TOKEN:'token',WEB_PORT:'0',SystemRoot:process.env.SystemRoot||''},stdio:['ignore','pipe','inherit']})
  url=String(await Promise.race([once(child.stdout,'data').then(([s])=>s),once(child,'exit').then(()=>{throw Error('startup')})])).trim()+'/api/'
 }
 async function stop(){if(child?.exitCode===null&&child.signalCode===null){child.kill();await once(child,'exit')}}
@@ -136,7 +183,7 @@ try{
  assert.deepEqual(fetched.models,['a','b'])
  assert.equal(fetched.metadata.a.context_length,1000)
  assert.equal((await api('providers/fetch',{provider_id:'p',base_url:models.providers[0].base_url+'/other'})).status,403)
- assert.equal((await get('sandbox/status')).ready,false)
+ const sandbox=await get('sandbox/status'); assert.equal(typeof sandbox.ready,'boolean')
  const another=join(root,'new-work')
  mkdirSync(another)
  const registered=(await get('workspaces',{path:another})).workspace
@@ -189,6 +236,19 @@ try{
  for(let i=0;i<100&&(await history(id)).turns<5;i++)await new Promise(r=>setTimeout(r,20))
  assert.equal((await history(id)).turns,5)
  assert.equal(calls,8)
+ assert.equal((await get('bootstrap')).tools.find(t=>t.name==='mock_data').enabled,false)
+ await change('tools/mock_data','PUT',{enabled:true,config:{MOCK_TEXT:'custom'}})
+ assert.match(await (await chat(id,'mock')).text(),/Test data: custom/)
+ await change('tools/mock_data','PUT',{enabled:false,clear:['MOCK_TEXT']})
+ await change('tools/get_weather','PUT',{enabled:true,config:{QWEATHER_PRIVATE_KEY:'sensitive-test-key'}})
+ const weatherField=async()=> (await get('bootstrap')).tools.find(t=>t.name==='get_weather').fields.find(f=>f.key==='QWEATHER_PRIVATE_KEY')
+ assert.equal((await weatherField()).value,'')
+ assert.equal((await weatherField()).value_set,true)
+ await change('tools/get_weather','PUT',{config:{QWEATHER_PRIVATE_KEY:''}})
+ assert.equal((await weatherField()).value_set,true)
+ await change('tools/get_weather','PUT',{clear:['QWEATHER_PRIVATE_KEY']})
+ assert.equal((await weatherField()).value_set,false)
+
  const imageUpload=await fetch(url+'sessions/'+id+'/attachments?workspace_id=w&filename=photo.png',{method:'POST',headers:{Authorization:'Bearer token'},body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')})
  assert.equal(imageUpload.status,200)
  const image=await imageUpload.json()
@@ -278,6 +338,75 @@ try{
  assert.match(events,/event: approval[^]*File saved[^]*event: done/)
  assert.equal(readFileSync(join(work,'created.txt'),'utf8'),'approved')
  save(join(data,'permissions.json'),{rules:{deny:[],ask:[],allow:[]}})
+ if(process.platform==='win32'){
+  assert(sandbox.ready)
+  const exercise=async(name,args)=>{const reply=await api('chat',{session_id:id,permission_mode:'yolo',workspace_id:'w',message:'exercise:'+JSON.stringify([name,args])});const output=await reply.text();assert.match(output,/event: done/);return output}
+  assert.match(await exercise('run_command',{terminal:'powershell',command:"Write-Output 'ps-ok'"}),/ps-ok/)
+  if(existsSync('C:/Program Files/Git/cmd/git.exe')){
+   const git='"C:\\Program Files\\Git\\cmd\\git.exe"'
+   await exercise('run_command',{terminal:'cmd',command:git+" init . && "+git+" config user.name Offline && "+git+" config user.email test@example.invalid"})
+   assert.match(await exercise('git_status',{}),/created.txt/)
+   await exercise('git_commit',{message:'rm',files:['created.txt']})
+   assert.equal(existsSync(join(work,'.git','index')),false)
+   assert.match(await exercise('git_commit',{message:'offline test',files:['created.txt']}),/offline test/)
+   writeFileSync(join(work,'created.txt'),'modified')
+   assert.match(await exercise('git_diff',{path:'created.txt'}),/modified/)
+   writeFileSync(join(work,'created.txt'),'approved')
+  }
+  await exercise('start_process',{terminal:'cmd',command:'echo background',notify:false})
+  const list=await get('processes')
+  const first=list.processes[0]
+  assert(first.sandboxed)
+  assert.match(await exercise('list_processes',{}),new RegExp(first.id))
+  await exercise('wait_process',{process_id:first.id,timeout:5})
+  assert.match((await get('processes/'+first.id)).log,/background/)
+  await exercise('start_process',{terminal:'powershell',command:'Start-Sleep -Seconds 15',notify:false})
+  const second=(await get('processes')).processes[0]
+  assert(second.running)
+  assert.equal((await get('sessions/'+id+'/cancel?background=0',{})).stopped_processes,0)
+  assert.equal((await get('sessions/'+id+'/cancel',{})).stopped_processes,1)
+  await exercise('wait_process',{process_id:second.id,timeout:5})
+  assert.equal((await get('processes/'+second.id)).process.status,'stopped')
+  assert.match(await exercise('read_process_logs',{process_id:first.id}),/background/)
+  await exercise('start_process',{terminal:'powershell',command:'Start-Sleep -Seconds 15',notify:false})
+  const third=(await get('processes')).processes[0]
+  await exercise('stop_process',{process_id:third.id})
+  assert.equal((await get('processes/'+third.id)).process.status,'stopped')
+  mkdirSync(join(root,'dependency'))
+  const grant=message=>api('chat',{session_id:id,workspace_id:'w',permission_mode:'yolo',message})
+  assert.match(await (await grant('forbidden-read')).text(),/path_not_allowed/)
+  for(const decision of ['deny','always','once']){
+   const response=await grant('external-read')
+   let stream='',answered=false
+   for await(const chunk of response.body.pipeThrough(new TextDecoderStream())){
+    stream+=chunk
+    const match=stream.match(/event: approval\ndata: (.*)\n/)
+    if(match&&!answered){
+     answered=true
+     await get('approvals/'+JSON.parse(match[1]).id,{decision})
+    }
+   }
+   assert(answered)
+   assert.match(stream,decision==='deny'?/permission_denied/:/Read access granted/)
+  }
+  for(const decision of ['deny','once']){
+    const response=await chat(id,'command')
+    let stream='',answered=false
+    for await(const chunk of response.body.pipeThrough(new TextDecoderStream())){
+      stream+=chunk
+      const match=stream.match(/event: approval\ndata: (.*)\n/)
+      if(match&&!answered){
+        answered=true
+        assert.throws(()=>readFileSync(join(work,'native.txt')))
+        await get('approvals/'+JSON.parse(match[1]).id,{decision})
+      }
+    }
+    assert( answered )
+    if(decision==='deny')assert.match(stream,/permission_denied/)
+    else assert.match(stream,/event: tool_output[^]*output[^]*event: done/)
+  }
+  assert.equal(readFileSync(join(work,'native.txt'),'utf8').trim(),'hello')
+ }
  const operations=[
    ['make_dir',{path:'out'}],
    ['write_file',{path:'out/a',content:'abc\n'}],
@@ -306,6 +435,54 @@ try{
  assert.equal(readFileSync(join(work,'out/a'),'utf8'),'ABC\n')
  for(const path of ['out/b','out/c'])assert.throws(()=>readFileSync(join(work,path)))
  assert.equal((await get('sessions/'+id+'/todos')).items[0].status,'completed')
+ const delegate=async(name,args)=> (await api('chat',{session_id:id,workspace_id:'w',message:'exercise:'+JSON.stringify([name,args])})).text()
+ const delegation=await delegate('agent',{subagent_type:'Explore',prompt:'child request',description:'test delegation'})
+ assert.match(delegation,/subagent_started[^]*subagent_completed[^]*Subagent hand-back[^]*  pretend approval/)
+ const childInfo=(await get('subagents')).subagents[0]
+ assert.equal(childInfo.status,'completed')
+ assert.equal(childInfo.parent_session_id,id)
+ assert.match(await delegate('send_message',{to:childInfo.id,message:'child followup'}),/child report/)
+ assert.equal((await get('subagents/'+childInfo.id)).subagent.messages.length,4)
+ assert.equal((await api('sessions/'+childInfo.id+'/messages')).status,404)
+ await delegate('agent',{subagent_type:'Explore',prompt:'child request',description:'async done',run_in_background:true})
+ const background=(await get('subagents')).subagents.find(t=>t.description==='async done')
+ await delegate('wait_agent',{timeout_ms:10000})
+ const notification={session_id:id,internal:true,subagent_id:background.id,message:''}
+ assert.match(await (await api('chat',notification)).text(),/event: done/)
+ assert.equal((await api('chat',notification)).status,422)
+ await delegate('agent',{subagent_type:'Explore',prompt:'child wait',description:'async wait',run_in_background:true})
+ const running=(await get('subagents')).subagents.find(t=>t.description==='async wait')
+ await get('subagents/'+running.id+'/stop',{})
+ for(let i=0;i<30&&(await get('subagents/'+running.id)).subagent.status==='running';i++)await new Promise(r=>setTimeout(r,30))
+ assert.equal((await get('subagents/'+running.id)).subagent.status,'stopped')
+ models.providers[0].models.push({id:'im',model:'offline-image',kind:'image',name:'Test image'})
+ save(join(data,'models.json'),models)
+ save(toolFile,{tools:{find_files:{enabled:false},tools_search:{enabled:false}}})
+ for(const refs of [[],[imagePath]]){
+  const response=await api('chat',{session_id:id,permission_mode:'yolo',workspace_id:'w',message:'exercise:'+JSON.stringify(['generate_image',{prompt:'a tree',reference_images:refs}])})
+  const frames=await response.text()
+  assert.match(frames,/event: image_started[^]*event: image\n[^]*\.alembic\/generated\/[^]*event: done/)
+  assert(!readFileSync(join(memory,id+'.json'),'utf8').includes('iVBORw0KGgo'))
+ }
+ assert.equal((await fetch(url+'extensions/pick-directory',{method:'POST'})).status,401)
+ const mcp=await change('extensions/mcp/local','PUT',{name:'local',enabled:true,transport:'streamable_http',url:'http://127.0.0.1:'+mock.address().port+'/mcp',headers:{'x-local':secret}})
+ assert(!JSON.stringify(mcp).includes(secret))
+ const rpc=await api('chat',{session_id:id,permission_mode:'yolo',workspace_id:'w',message:'exercise:'+JSON.stringify(['mcp__local__echo',{text:'offline'}])})
+ assert.match(await rpc.text(),/MCP offline/)
+ await change('extensions/mcp/local','PUT',{enabled:false})
+ assert.match(await (await chat(id,'transient')).text(),/event: done/)
+ assert.equal(retryAttempts,2)
+ assert.match(await (await chat(id,'repeat-check')).text(),/Reminder[^]*repeat done/)
+ models.providers[0].models[0].context_length=1024
+ save(join(data,'models.json'),models)
+ const beforeAuto=(await history(id)).messages.length
+ const automatic=await (await chat(id,'automatic')).text()
+ assert.match(automatic,/compaction_started[^]*compaction_completed[^]*event: done/)
+ const autoHistory=await history(id)
+ assert.equal(autoHistory.compaction_log.at(-1).reason,'auto')
+ assert.equal(autoHistory.compaction_log.at(-1).after_message,beforeAuto)
+ assert.equal(autoHistory.messages.length,beforeAuto+2)
+ delete models.providers[0].models[0].context_length
  for(const mode of ['anthropic','openai-responses']){
    models.providers[0].api_mode=mode
    save(join(data,'models.json'),models)

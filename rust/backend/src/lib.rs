@@ -72,6 +72,7 @@ pub fn reply(ws: &Workspace, bytes: &[u8]) -> Value {
 mod chat;
 pub mod http;
 mod policy;
+mod processes;
 mod protocol;
 mod questions;
 pub mod sandbox;

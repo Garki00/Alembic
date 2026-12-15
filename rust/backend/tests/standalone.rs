@@ -137,6 +137,7 @@ fn all_tools_enforce_the_same_workspace_boundary() {
         fs::write(root.join(path), "marker").unwrap();
     }
     for tool in [
+        "read_document",
         "read_file",
         "list_dir",
         "file_stat",
@@ -309,4 +310,43 @@ fn explicit_ranges_cannot_exceed_the_token_budget() {
         call(dir.path(), "read_file", args)["error"]["code"],
         "read_too_many_tokens"
     );
+}
+#[test]
+fn documents() {
+    let d = temp();
+    let root = d.path();
+    let read = |path: &str| call(root, "read_document", json!({"path":path}));
+    fs::write(root.join("a.txt"), "甲乙丙丁").unwrap();
+    assert!(
+        text(call(
+            root,
+            "read_document",
+            json!({"path":"a.txt","offset":1,"limit":2})
+        ))
+        .contains("乙丙")
+    );
+    for file in ["bad.xlsx", "bad.pdf", "bad.docx"] {
+        fs::write(root.join(file), "broken").unwrap();
+        assert_eq!(read(file)["error"]["code"], "parse_failed");
+    }
+    for (path, names) in [
+        ("a.docx", vec!["word/document.xml"]),
+        (
+            "a.pptx",
+            vec!["ppt/slides/slide10.xml", "ppt/slides/slide2.xml"],
+        ),
+    ] {
+        let mut z = zip::ZipWriter::new(fs::File::create(root.join(path)).unwrap());
+        for n in names {
+            z.start_file(n, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            write!(z, "<p><t>{n} 中文 &amp; test</t></p>").unwrap();
+        }
+        z.finish().unwrap();
+        let result = text(read(path));
+        assert!(result.contains("中文 & test"));
+        if path.ends_with("pptx") {
+            assert!(result.find("slide2") < result.find("slide10"))
+        }
+    }
 }

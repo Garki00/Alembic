@@ -9,6 +9,10 @@ use std::{
 pub type Result<T> = std::result::Result<T, Code>;
 pub fn sandbox_status() -> V {
     use crate::sandbox::Sandbox;
+    #[cfg(windows)]
+    if alembic_windows_sandbox::available() {
+        return json!({"ready":true,"backend":"windows_acl","platform":"win32","enforcement":"partial","detail":"受限令牌可用，启动命令时校验工作区权限。","reasons":[]});
+    }
     crate::sandbox::Unavailable.status()
 }
 pub const BAD: Code = Code::INTERNAL_SERVER_ERROR;
@@ -183,6 +187,31 @@ impl Store {
         )?;
         File::load(path, json!({}))
     }
+    pub fn child_session(&self, parent: &str, id: &str, workspace: &V) -> Result<File> {
+        if parent.is_empty()
+            || parent.starts_with('.')
+            || !parent
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+            || uuid::Uuid::parse_str(id).is_err()
+        {
+            return Err(INVALID);
+        }
+        let dir = Self::child(self.memory()?.join("subagents").join(parent))?;
+        let file = File::load(
+            dir.join(format!("{id}.json")),
+            json!({"session_id":id,"workspace_id":workspace,"parent_session_id":parent,"turns":0,"messages":[],"display_messages":[],"usage":{}}),
+        )?;
+        if file.value["session_id"] != id
+            || file.value["parent_session_id"] != parent
+            || !file.value["messages"].is_array()
+            || !file.value["display_messages"].is_array()
+            || (!workspace.is_null() && file.value["workspace_id"] != *workspace)
+        {
+            return Err(BAD);
+        }
+        Ok(file)
+    }
     pub fn session(&self, id: &str, create: bool) -> Result<File> {
         if id.is_empty()
             || id.len() > 128
@@ -280,10 +309,20 @@ impl Store {
         if settings.get("tools").is_some_and(|v| !v.is_object()) {
             return Err(BAD);
         }
+        let sandbox_ready = sandbox_status()["ready"] == true;
         for t in list(&tools::http_catalog()) {
             let name = string(&t["name"]);
-            let enabled = match settings["tools"].get(name).or_else(|| {
-                if t["scope"].is_string() {
+            if (t["exec"] == true || t["process"] == true) && !sandbox_ready {
+                continue;
+            }
+            let enabled = match settings["tools"].get(tools::entry(t)).or_else(|| {
+                if t["name"] == "generate_image"
+                    || t["network"] == true
+                    || t["name"] == "read_document"
+                    || t["scope"].is_string()
+                    || t["exec"] == true
+                    || t["process"] == true
+                {
                     return None;
                 }
                 settings["tools"].get(if tools::is_write(name) {
@@ -292,7 +331,7 @@ impl Store {
                     "file_read"
                 })
             }) {
-                None => true,
+                None => t["default_enabled"] != false,
                 Some(entry) => entry["enabled"].as_bool().ok_or(BAD)?,
             };
             if enabled
@@ -321,8 +360,9 @@ impl Store {
             .and_then(|item| item["path"].as_str())
             .map(Path::new);
         let enabled = self.enabled(active)?;
-        let tools:Vec<_>=list(&tools::http_catalog()).iter().map(|t|{
- let n=&t["name"];json!({"name":n,"label":n,"description":t["description"],"enabled":enabled.contains(t),"default_enabled":true,"capability":tools::capability(t),"risk":if t["read_only"]==true{"read"}else{"write"},"fields":[],"tool_names":[n]})
+        let config = self.config("tools")?.value;
+        let tools:Vec<_>=list(&tools::http_catalog()).iter().filter(|t|t["name"]!="send_message").map(|t|{
+ let n=&t["name"];let entry=tools::entry(t);json!({"name":entry,"label":t["label"].as_str().unwrap_or(entry),"description":t["description"],"enabled":enabled.contains(t),"default_enabled":t["default_enabled"]!=false,"capability":tools::capability(t),"risk":if t["exec"]==true{"exec"}else if t["read_only"]==true{"read"}else{"write"},"fields":tools::fields(t,&config["tools"][entry]["config"]),"tool_names":if n=="agent"{json!(["agent","send_message"])}else{json!([n])}})
  }).collect();
         out["first_run"] = json!(models.original.is_none());
         out["needs_setup"] = json!(out["active_model"].is_null());
@@ -429,6 +469,7 @@ pub fn visible(m: &V) -> V {
     };
     let mut v = json!({"role":role,"content":d["content"]});
     for (k, to) in [
+        ("alembic_images", "images"),
         ("alembic_stopped", "stopped"),
         ("alembic_internal", "internal"),
         ("alembic_error", "error"),

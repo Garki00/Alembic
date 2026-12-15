@@ -1,3 +1,5 @@
+#[path = "mcp.rs"]
+pub(crate) mod client;
 use super::*;
 use axum::{http::Method, routing::put};
 use sha2::{Digest, Sha256};
@@ -11,10 +13,30 @@ use std::{
 pub(super) fn routes() -> Router<App> {
     Router::new()
         .route("/api/extensions", get(snapshot))
+        .route("/api/extensions/pick-directory", post(pick_directory))
         .route("/api/extensions/refresh", post(snapshot))
         .route("/api/extensions/directories", put(save_dirs))
         .route("/api/extensions/skills/{id}", axum::routing::patch(toggle))
         .route("/api/extensions/mcp/{id}", put(mcp).delete(mcp))
+}
+async fn pick_directory() -> Data {
+    #[cfg(windows)]
+    {
+        let path = tokio::task::spawn_blocking(|| {
+            rfd::FileDialog::new()
+                .set_title("选择插件目录")
+                .pick_folder()
+        })
+        .await
+        .map_err(|_| BAD)?;
+        Ok(Json(
+            json!({"cancelled":path.is_none(),"path":path.unwrap_or_default()}),
+        ))
+    }
+    #[cfg(not(windows))]
+    {
+        Err(Code::NOT_IMPLEMENTED)
+    }
 }
 const FIELDS: [&str; 3] = ["tools", "mcp", "skills"];
 fn config(db: &Store) -> Result<File> {
@@ -219,9 +241,13 @@ pub(crate) fn discover(db: &Store) -> Result<V> {
             let _ = url.set_username("");
             public["url"] = json!(url.as_str())
         }
-        public["enabled"] = json!(server["enabled"] == true);
-        public["status"] = json!(if server["enabled"] == true {
-            "unavailable"
+        public["enabled"] = json!(cfg["mcp"][&id]["enabled"] == true);
+        public["status"] = json!(if public["enabled"] == true {
+            if client::validate(&cfg["mcp"][&id]).is_ok() {
+                "configured"
+            } else {
+                "unavailable"
+            }
         } else {
             "disabled"
         });
@@ -284,7 +310,7 @@ async fn mcp(
         f.value["mcp"][id] = json!({"deleted":true})
     } else {
         let patch: V = serde_json::from_slice(&body).map_err(|_| INVALID)?;
-        if !patch.is_object() || patch["enabled"] == true {
+        if !patch.is_object() || patch.get("enabled").is_some_and(|x| !x.is_boolean()) {
             return Err(INVALID);
         }
         let mut saved = f.value["mcp"].get(&id).cloned().unwrap_or(json!({}));
@@ -296,8 +322,11 @@ async fn mcp(
             .as_object_mut()
             .ok_or(BAD)?
             .extend(values.as_object().ok_or(INVALID)?.clone());
-        saved["enabled"] = json!(false);
+        saved["enabled"] = json!(patch["enabled"] == true);
         saved["deleted"] = json!(false);
+        if saved["enabled"] == true {
+            client::validate(&saved)?;
+        }
         f.value["mcp"][id] = saved;
     }
     f.save()?;

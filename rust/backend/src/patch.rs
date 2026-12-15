@@ -3,10 +3,17 @@ use serde_json::json;
 fn invalid() -> ToolError {
     ToolError::new(
         "bad_patch",
-        "Expected a matching unified diff for existing UTF-8 files.",
+        "Expected a matching unified diff for UTF-8 files.",
     )
 }
+struct Change {
+    path: PathBuf,
+    old: Option<String>,
+    new: Option<String>,
+}
 struct Diff<'a> {
+    create: bool,
+    delete: bool,
     path: PathBuf,
     hunks: Vec<Hunk<'a>>,
 }
@@ -29,10 +36,13 @@ fn parse<'a>(ws: &Workspace, patch: &'a str) -> Result<Vec<Diff<'a>>> {
             .and_then(|l| l.strip_prefix("+++ "))
             .ok_or_else(invalid)?;
         let name = old.strip_prefix("a/").unwrap_or(old);
-        if name != new.strip_prefix("b/").unwrap_or(new) {
+        let destination = new.strip_prefix("b/").unwrap_or(new);
+        let create = old == "/dev/null";
+        let delete = new == "/dev/null";
+        if (create && delete) || (!create && !delete && name != destination) {
             return Err(invalid());
         }
-        let path = ws.target(name)?;
+        let path = ws.target(if create { destination } else { name })?;
         if !paths.insert(comparable(&path)) || files.len() >= 64 {
             return Err(invalid());
         }
@@ -73,7 +83,12 @@ fn parse<'a>(ws: &Workspace, patch: &'a str) -> Result<Vec<Diff<'a>>> {
         if hunks.is_empty() {
             return Err(invalid());
         }
-        files.push(Diff { path, hunks });
+        files.push(Diff {
+            path,
+            hunks,
+            create,
+            delete,
+        });
     }
     if files.is_empty() {
         return Err(invalid());
@@ -109,7 +124,15 @@ impl Receipts {
     ) -> Result<String> {
         let mut plans = vec![];
         for diff in parse(ws, text)? {
-            let old = String::from_utf8(self.checked(ws, &diff.path)?).map_err(|_| invalid())?;
+            let old = if diff.create {
+                match ws.dir.symlink_metadata(&diff.path) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    _ => return Err(invalid()),
+                }
+                String::new()
+            } else {
+                String::from_utf8(self.checked(ws, &diff.path)?).map_err(|_| invalid())?
+            };
             let lines = old.lines().collect::<Vec<_>>();
             let mut out = vec![];
             let mut cursor = 0;
@@ -131,13 +154,20 @@ impl Receipts {
             out.extend_from_slice(&lines[cursor..]);
             let eol = if old.contains("\r\n") { "\r\n" } else { "\n" };
             let mut new = out.join(eol);
-            if old.ends_with('\n') && !out.is_empty() {
+            if diff.delete && !out.is_empty() {
+                return Err(invalid());
+            }
+            if (diff.create || old.ends_with('\n')) && !out.is_empty() {
                 new.push_str(eol)
             }
             if new.len() > 262144 {
                 return Err(invalid());
             }
-            plans.push((diff.path, old, new))
+            plans.push(Change {
+                path: diff.path,
+                old: (!diff.create).then_some(old),
+                new: (!diff.delete).then_some(new),
+            })
         }
         self.commit(ws, plans, before)
     }
@@ -164,30 +194,59 @@ impl Receipts {
             }
             plans[i].2 = change;
         }
-        self.commit(ws, plans, |_| {})
+        self.commit(
+            ws,
+            plans
+                .into_iter()
+                .map(|(path, old, new)| Change {
+                    path,
+                    old: Some(old),
+                    new: Some(new),
+                })
+                .collect(),
+            |_| {},
+        )
     }
     fn commit(
         &mut self,
         ws: &Workspace,
-        plans: Vec<(PathBuf, String, String)>,
+        plans: Vec<Change>,
         mut before: impl FnMut(usize),
     ) -> Result<String> {
         // 整批先验证。发生提交错误时只回滚仍为本次写入内容的文件，保留外部编辑。
-        for (i, (p, _, new)) in plans.iter().enumerate() {
+        let apply = |state: &mut Self, p: &Path, was: &Option<String>, want: &Option<String>| {
+            if was.is_none()
+                && !matches!(ws.dir.symlink_metadata(p),Err(e) if e.kind()==io::ErrorKind::NotFound)
+            {
+                return Err(stale());
+            }
+            state.execute(
+                ws,
+                if want.is_some() {
+                    "write_file"
+                } else {
+                    "delete_file"
+                },
+                &json!({"path":p,"content":want}),
+            )
+        };
+        for (i, change) in plans.iter().enumerate() {
             before(i);
-            if let Err(err) = self.execute(ws, "write_file", &json!({"path":p,"content":new})) {
+            if let Err(err) = apply(self, &change.path, &change.old, &change.new) {
                 let mut failed = false;
-                for (prior, old, expected) in plans[..i].iter().rev() {
-                    if let Ok(snap) = ws.snapshot(prior)
-                        && snap.0 == expected.as_bytes()
-                    {
-                        self.0.insert(ws.root.join(prior), snap);
-                        failed |= self
-                            .execute(ws, "write_file", &json!({"path":prior,"content":old}))
-                            .is_err();
-                    } else {
-                        failed = true
+                for prior in plans[..i].iter().rev() {
+                    if let Some(expected) = &prior.new {
+                        let Ok(snap) = ws.snapshot(&prior.path) else {
+                            failed = true;
+                            continue;
+                        };
+                        if snap.0 != expected.as_bytes() {
+                            failed = true;
+                            continue;
+                        }
+                        self.0.insert(ws.root.join(&prior.path), snap);
                     }
+                    failed |= apply(self, &prior.path, &prior.new, &prior.old).is_err();
                 }
                 if failed {
                     return Err(ToolError::new(
@@ -253,4 +312,40 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.path().join("b")).unwrap(), "B\n");
         assert_eq!(fs::read_to_string(dir.path().join("a")).unwrap(), "A\n");
     }
+}
+#[test]
+fn create_delete_rollback() {
+    let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let ws = Workspace::open(dir.path().into()).unwrap();
+    let mut state = Receipts::default();
+    let patch = "--- /dev/null\n+++ b/new\n@@ -0,0 +1 @@\n+created\n--- a/old\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n";
+    fs::write(dir.path().join("old"), "old\n").unwrap();
+    assert_eq!(state.apply(&ws, patch).unwrap_err().code, "read_required");
+    state
+        .execute(&ws, "read_file", &json!({"path":"old"}))
+        .unwrap();
+    assert!(
+        state
+            .apply_with(&ws, patch, |i| if i == 1 {
+                fs::write(dir.path().join("old"), "outside\n").unwrap()
+            })
+            .is_err()
+    );
+    assert!(!dir.path().join("new").exists());
+    assert_eq!(
+        fs::read_to_string(dir.path().join("old")).unwrap(),
+        "outside\n"
+    );
+    state
+        .execute(&ws, "read_file", &json!({"path":"old"}))
+        .unwrap();
+    state
+        .apply(&ws, &patch.replace("-old", "-outside"))
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.path().join("new")).unwrap(),
+        "created\n"
+    );
+    assert!(!dir.path().join("old").exists());
+    assert!(state.apply(&ws, patch).is_err());
 }

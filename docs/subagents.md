@@ -137,3 +137,7 @@ background: false
 - `agents/model_factory.py`：从模型配置创建 chat model，Web 与 CLI 共用。
 - `tools/subagent.py`：`agent` 与 `send_message` 工具。
 - `web/server.py`：子代理接口与续跑注入；`web/event_hub.py`：事件扇出。
+
+## 独立 Rust 后端进度（2026-12-15）
+
+Rust 端使用独立子会话和父会话共享的 Tokio FIFO 信号量，支持 general-purpose、只读 Explore、继续对话、后台通知、等待与停止。子代理不允许再次委派，报告逐行缩进。前台共享父审批，后台需要审批时拒绝。自定义 profile、运行中转后台、完整进度和点评尚未对齐。任务索引仅存在于进程内，重启后不会重建。

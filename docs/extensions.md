@@ -163,3 +163,7 @@ Report concrete findings with file references.
 | `GET /api/tools`、`PUT /api/tools/{name}` | 原有工具开关及参数接口 |
 
 开发入口分别是 `extensions/manager.py`（持久化和注册）、`extensions/plugins.py`（清单及调用）、`extensions/mcp.py`（协议客户端）、`extensions/skills.py`（发现与渐进读取）。注册表仍是工具构建与风险分类的共同来源，新增扩展不应另建一套绕开审批的调用通道。
+
+## 独立 Rust 后端进度（2026-12-15）
+
+Rust 端通过 rmcp 接入 Streamable HTTP。发现目录不会启动 MCP。仅用户明确保存并启用的 HTTPS 或回环 HTTP 服务可用，执行前复核配置指纹。stdio、传统 SSE、OAuth、原生插件执行尚未接入。Windows 插件目录选择接口使用 rfd，未在桌面安装包验证。

@@ -53,12 +53,13 @@ async fn settings(State(s): State<App>, uri: OriginalUri) -> Data {
 }
 async fn update_tool(State(s): State<App>, Path(name): Path<String>, Json(body): Json<V>) -> Data {
     let _lock = s.selection.lock().map_err(|_| BAD)?;
-    if !list(&tools::http_catalog())
+    let catalog = tools::http_catalog();
+    let tool = catalog
+        .as_array()
+        .unwrap()
         .iter()
-        .any(|t| t["name"] == name)
-    {
-        return Err(Code::NOT_FOUND);
-    }
+        .find(|t| tools::entry(t) == name)
+        .ok_or(Code::NOT_FOUND)?;
     let mut f = s.db.config("tools")?;
     let setting = &mut f.value["tools"];
     if !(setting.is_object() || setting.is_null())
@@ -66,7 +67,43 @@ async fn update_tool(State(s): State<App>, Path(name): Path<String>, Json(body):
     {
         return Err(BAD);
     }
-    setting[&name]["enabled"] = json!(body["enabled"].as_bool().ok_or(INVALID)?);
+    let item = &mut setting[&name];
+    let enabled = body
+        .get("enabled")
+        .map_or_else(
+            || {
+                item.get("enabled")
+                    .map_or(Some(tool["default_enabled"] != false), V::as_bool)
+            },
+            V::as_bool,
+        )
+        .ok_or(INVALID)?;
+    item["enabled"] = json!(enabled);
+    let config = &mut item["config"];
+    if !config.is_null() && !config.is_object() {
+        return Err(BAD);
+    }
+    let valid = |key: &str| list(&tool["fields"]).iter().any(|f| f["key"] == key);
+    if let Some(keys) = body.get("clear") {
+        for key in keys.as_array().ok_or(INVALID)? {
+            let k = required(key)?;
+            if !valid(k) {
+                return Err(INVALID);
+            }
+            config[k] = json!("");
+        }
+    }
+    if let Some(values) = body.get("config") {
+        for (k, v) in values.as_object().ok_or(INVALID)? {
+            if !valid(k) {
+                return Err(INVALID);
+            }
+            let value = v.as_str().ok_or(INVALID)?;
+            if !value.trim().is_empty() {
+                config[k] = v.clone()
+            }
+        }
+    }
     f.save()?;
     Ok(Json(pick(&s.db.bootstrap()?, "tools")))
 }
@@ -413,6 +450,8 @@ async fn remove_workspace(State(s): State<App>, Path(id): Path<String>) -> Data 
     }
     for session in &sessions {
         let sid = string(&session["id"]);
+        s.agents.cancel(sid);
+        s.processes.stop_session(sid);
         s.approvals.clear(sid);
         s.receipts
             .lock()

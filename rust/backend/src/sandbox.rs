@@ -1,11 +1,15 @@
+pub(crate) mod git;
 use crate::{Result, ToolError, Workspace};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf};
 pub trait Child: Send {
+    fn pid(&self) -> u32 {
+        0
+    }
     fn terminate_tree(&mut self) -> Result<()>;
 }
 pub trait Sandbox: Send + Sync {
-    fn spawn(&self, request: Request) -> Result<Box<dyn Child>>;
+    fn spawn(&self, request: Request) -> Result<Running>;
     fn status(&self) -> Value {
         json!({"ready":false,"backend":"unavailable","platform":std::env::consts::OS,"enforcement":"none","detail":"尚未启用受限进程，命令工具不可用。","reasons":["sandbox_unavailable"]})
     }
@@ -28,6 +32,9 @@ pub struct Running {
     rx: tokio::sync::mpsc::Receiver<Output>,
 }
 impl Running {
+    pub fn pid(&self) -> u32 {
+        self.child.as_ref().map_or(0, |c| c.pid())
+    }
     pub fn new(child: Box<dyn Child>, rx: tokio::sync::mpsc::Receiver<Output>) -> Self {
         Self {
             child: Some(child),
@@ -35,9 +42,26 @@ impl Running {
         }
     }
     pub async fn wait(
+        self,
+        cancel: tokio_util::sync::CancellationToken,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<Report> {
+        self.wait_with(cancel, timeout, |_, _| {}).await
+    }
+    pub async fn wait_with(
+        self,
+        cancel: tokio_util::sync::CancellationToken,
+        timeout: Option<std::time::Duration>,
+        emit: impl FnMut(&str, &[u8]),
+    ) -> Result<Report> {
+        self.collect(cancel, timeout, true, emit).await
+    }
+    pub(crate) async fn collect(
         mut self,
         cancel: tokio_util::sync::CancellationToken,
         timeout: Option<std::time::Duration>,
+        capture: bool,
+        mut emit: impl FnMut(&str, &[u8]),
     ) -> Result<Report> {
         let mut report = Report::default();
         let timer = async move {
@@ -54,18 +78,26 @@ impl Running {
             _=&mut timer=>return Err(ToolError::new("tool_timeout","Process timed out.")),
             next=self.rx.recv()=>next.ok_or_else(||ToolError::new("process_lost","Process channel closed before exit."))?
             };
-            let (data, buf) = match event {
-                Output::Stdout(data) => (data, &mut report.stdout),
-                Output::Stderr(data) => (data, &mut report.stderr),
+            let (stream, data, buf) = match event {
+                Output::Stdout(data) => ("stdout", data, &mut report.stdout),
+                Output::Stderr(data) => ("stderr", data, &mut report.stderr),
                 Output::Exit(code) => {
                     self.child.take();
                     report.code = code;
                     return Ok(report);
                 }
             };
+            // 后台日志维护滚动尾部，不能被前台报告的前缀上限截断。
+            if !capture {
+                emit(stream, &data);
+                continue;
+            }
             let n = (LOG_LIMIT - buf.len()).min(data.len());
             report.truncated |= n < data.len();
-            buf.extend_from_slice(&data[..n]);
+            if n > 0 {
+                emit(stream, &data[..n]);
+                buf.extend_from_slice(&data[..n]);
+            }
         }
     }
 }
@@ -83,11 +115,14 @@ pub fn unavailable() -> ToolError {
     ToolError::new("sandbox_unavailable", "A verified sandbox is required.")
 }
 impl Sandbox for Unavailable {
-    fn spawn(&self, _request: Request) -> Result<Box<dyn Child>> {
+    fn spawn(&self, _request: Request) -> Result<Running> {
         Err(unavailable())
     }
 }
 pub struct Request {
+    pub root: PathBuf,
+    git: bool,
+    pub terminal: String,
     pub cwd: PathBuf,
     pub command: String,
     pub environment: BTreeMap<String, String>,
@@ -99,6 +134,7 @@ impl Request {
         command: &str,
         env: impl IntoIterator<Item = (&'a str, &'a str)>,
     ) -> Result<Self> {
+        validate(command)?;
         let entry = ws.resolve(cwd)?;
         if !entry.metadata.is_dir() || command.trim().is_empty() || command.contains('\0') {
             return Err(ToolError::new(
@@ -143,11 +179,40 @@ impl Request {
             })
             .collect();
         Ok(Self {
+            git: false,
+            root: ws.command_root()?,
+            terminal: "powershell".into(),
             cwd: entry.path,
             command: command.to_owned(),
             environment,
         })
     }
+}
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::Windows;
+#[cfg(windows)]
+pub(crate) use windows::run_command;
+pub fn validate(command: &str) -> Result<()> {
+    use std::sync::LazyLock;
+    static DENIED: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?ix)
+ \b(format|diskpart|mkfs|bcdedit|bootrec|shutdown|restart-computer|stop-computer|takeown|icacls|mountvol|cipher|regedit|netsh|remove-item|rmdir|del|erase|rm|rd)\b
+ |\b(reg|net|wsl|dd)(\.exe)?\s
+ |-(enc|encodedcommand)\b|git\s+(reset|clean|push|rebase)\b|:\(\)\s*\{").unwrap()
+    });
+    if command.trim().is_empty()
+        || command.len() > 16384
+        || command.contains(['\0', '\r', '\n'])
+        || DENIED.is_match(command)
+    {
+        return Err(ToolError::new(
+            "command_blocked",
+            "Command denied by policy.",
+        ));
+    }
+    Ok(())
 }
 #[cfg(test)]
 mod tests {
@@ -155,14 +220,17 @@ mod tests {
     use crate::Workspace;
     struct Fake;
     impl Sandbox for Fake {
-        fn spawn(&self, request: Request) -> Result<Box<dyn Child>> {
+        fn spawn(&self, request: Request) -> Result<Running> {
             assert!(request.environment.contains_key("PATH"));
             assert!(!request.environment.contains_key("ALEMBIC_TOKEN"));
             assert!(!request.environment.contains_key("OPENAI_API_KEY"));
             assert!(!request.environment.contains_key("TEMP"));
             assert_eq!(request.cwd, PathBuf::from("sub"));
             assert_eq!(request.command, "git status");
-            Ok(Box::new(FakeChild))
+            Ok(Running::new(
+                Box::new(FakeChild),
+                tokio::sync::mpsc::channel(1).1,
+            ))
         }
     }
     struct FakeChild;
@@ -198,8 +266,7 @@ mod tests {
                 ..
             })
         ));
-        let mut child = Fake.spawn(prepare("sub").unwrap()).unwrap();
-        child.terminate_tree().unwrap();
+        drop(Fake.spawn(prepare("sub").unwrap()).unwrap());
     }
 }
 #[cfg(test)]

@@ -179,6 +179,39 @@ impl Receipts {
         if bytes.len() > 262144 {
             return Err(bad());
         }
+        self.publish(ws, p, exists, &bytes)
+    }
+    pub fn download(
+        &mut self,
+        ws: &Workspace,
+        raw: &str,
+        overwrite: bool,
+        bytes: &[u8],
+    ) -> Result<String> {
+        let p = ws.target(raw)?;
+        let exists = match ws.dir.symlink_metadata(&p) {
+            Ok(_) => true,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => return Err(access_error(e)),
+        };
+        if exists && !overwrite {
+            return Err(ToolError::new("already_exists", "Destination exists."));
+        }
+        if exists {
+            self.checked(ws, &p)?;
+        } else if self.0.contains_key(&ws.root.join(&p)) {
+            return Err(stale());
+        }
+        self.publish(ws, p, exists, bytes)
+    }
+    fn publish(
+        &mut self,
+        ws: &Workspace,
+        p: PathBuf,
+        exists: bool,
+        bytes: &[u8],
+    ) -> Result<String> {
+        let key = ws.root.join(&p);
         let temp = p.with_file_name(format!(".alembic-{}.tmp", uuid::Uuid::new_v4()));
         let mut f = ws
             .dir
@@ -188,7 +221,7 @@ impl Receipts {
             )
             .map_err(access_error)?;
         let result = (|| {
-            f.write_all(&bytes)
+            f.write_all(bytes)
                 .and_then(|_| f.sync_all())
                 .map_err(access_error)?;
             drop(f);
@@ -281,4 +314,25 @@ mod tests {
             )
         }
     }
+}
+#[test]
+fn download_guard() {
+    let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let ws = Workspace::open(temp.path().to_owned()).unwrap();
+    let mut state = Receipts::default();
+    assert!(state.download(&ws, "../escape", false, b"x").is_err());
+    state.download(&ws, "file.txt", false, b"initial").unwrap();
+    assert_eq!(
+        state
+            .download(&ws, "file.txt", true, b"changed")
+            .unwrap_err()
+            .code,
+        "read_required"
+    );
+    state
+        .execute(&ws, "read_file", &serde_json::json!({"path":"file.txt"}))
+        .unwrap();
+    assert!(state.download(&ws, "file.txt", false, b"bad").is_err());
+    state.download(&ws, "file.txt", true, b"changed").unwrap();
+    assert_eq!(fs::read(temp.path().join("file.txt")).unwrap(), b"changed");
 }

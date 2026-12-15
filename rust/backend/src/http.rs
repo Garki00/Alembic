@@ -11,7 +11,7 @@ use axum::{
     middleware::{self, Next},
     response::{
         IntoResponse, Response,
-        sse::{Event, KeepAlive, Sse},
+        sse::{KeepAlive, Sse},
     },
     routing::{get, post},
 };
@@ -26,6 +26,8 @@ use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 pub(crate) struct Server {
     pub db: Store,
+    pub agents: chat::subagents::Manager,
+    pub processes: crate::processes::Processes,
     pub questions: crate::questions::Questions,
     pub approvals: crate::policy::Approvals,
     pub receipts: Mutex<HashMap<(String, std::path::PathBuf), crate::workspace::Receipts>>,
@@ -87,6 +89,8 @@ pub async fn serve() -> std::io::Result<()> {
         questions: Default::default(),
         approvals: Default::default(),
         receipts: Default::default(),
+        agents: Default::default(),
+        processes: Default::default(),
         db: Store::new().map_err(|_| invalid())?,
         client: reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -158,16 +162,20 @@ pub async fn serve() -> std::io::Result<()> {
         .route("/api/questions/{id}", post(answer))
         .route("/api/approvals/{id}", post(resolve))
         .route("/api/approvals", get(grants).delete(clear))
-        .route("/api/processes/events", get(idle))
-        .route("/api/subagents/events", get(idle))
+        .route("/api/processes/events", get(process_events))
+        .route("/api/processes/{id}", get(process_detail))
+        .route("/api/processes/{id}/stop", post(stop_process))
+        .route("/api/subagents/events", get(agent_events))
         .route(
             "/api/processes",
-            get(|| async { Json(json!({"processes":[]})) }),
+            get(|State(s): State<App>| async move { Json(s.processes.list(None)) }),
         )
         .route(
             "/api/subagents",
-            get(|| async { Json(json!({"subagents":[]})) }),
+            get(|State(s): State<App>| async move { Json(s.agents.list()) }),
         )
+        .route("/api/subagents/{id}", get(agent_detail))
+        .route("/api/subagents/{id}/stop", post(stop_agent))
         .layer(middleware::from_fn_with_state(server.clone(), auth))
         .route("/api/health", get(|| async { Json(json!({"ok":true})) }))
         .with_state(server);
@@ -175,11 +183,21 @@ pub async fn serve() -> std::io::Result<()> {
     println!("http://{}", socket.local_addr()?);
     axum::serve(socket, router).await
 }
-async fn idle() -> impl IntoResponse {
-    Sse::new(tokio_stream::pending::<
-        std::result::Result<Event, Infallible>,
-    >())
-    .keep_alive(KeepAlive::default())
+async fn agent_detail(State(s): State<App>, Path(id): Path<String>) -> Data {
+    let mut info = s.agents.get(&id, false).ok_or(Code::NOT_FOUND)?;
+    let f =
+        s.db.child_session(string(&info["session_id"]), &id, &V::Null)?;
+    info["messages"] = json!(
+        list(&f.value["display_messages"])
+            .iter()
+            .map(visible)
+            .collect::<Vec<_>>()
+    );
+    Ok(Json(json!({"subagent":info})))
+}
+async fn stop_agent(State(s): State<App>, Path(id): Path<String>) -> Data {
+    let info = s.agents.get(&id, true).ok_or(Code::NOT_FOUND)?;
+    Ok(Json(json!({"ok":true,"subagent":info})))
 }
 async fn workspace(State(s): State<App>, Path(id): Path<String>) -> Data {
     let _guard = s.selection.lock().map_err(|_| BAD)?;
@@ -243,14 +261,18 @@ async fn history(State(s): State<App>, Path(id): Path<String>) -> Data {
     }
     Ok(Json(out))
 }
-async fn cancel(State(s): State<App>, Path(id): Path<String>) -> Data {
+async fn cancel(
+    State(s): State<App>,
+    Path(id): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Data {
     let running = s.running.lock().map_err(|_| BAD)?;
     let token = running.get(&id);
     if let Some(t) = token {
         t.cancel()
     }
     Ok(Json(
-        json!({"ok":true,"cancelled":token.is_some(),"stopped_processes":0}),
+        json!({"ok":true,"cancelled":token.is_some(),"stopped_processes":if q.get("background").is_some_and(|x|x=="0"||x=="false"){0}else{s.agents.cancel(&id);s.processes.stop_session(&id)}}),
     ))
 }
 async fn start(State(s): State<App>, Json(body): Json<V>) -> Result<Response> {
@@ -287,7 +309,18 @@ fn run_turn(s: App, body: V, role: Option<String>) -> Result<Response> {
             (file, turn)
         } else {
             let file = s.db.session(&id, false)?;
-            let turn = chat::Turn::new(&s.db, &file.value, &body)?;
+            let mut input = body.clone();
+            let internal = body["internal"] == true;
+            if internal {
+                if !string(&body["message"]).is_empty() || !list(&body["attachments"]).is_empty() {
+                    return Err(INVALID);
+                }
+                input = json!({"message":s.agents.notification(&id,string(&body["subagent_id"])).or_else(||s.processes.continuation(&id,string(&body["process_id"]))).ok_or(INVALID)?})
+            }
+            let mut turn = chat::Turn::new(&s.db, &file.value, &input)?;
+            if internal {
+                turn.mark_internal()
+            }
             (file, turn)
         };
         running.insert(id.clone(), cancel.clone());
@@ -355,6 +388,8 @@ async fn remove_session(State(s): State<App>, Path(id): Path<String>) -> Data {
         todos.remove_if_present()?
     }
     s.db.session(&id, false)?.remove()?;
+    s.agents.cancel(&id);
+    s.processes.stop_session(&id);
     s.approvals.clear(&id);
     s.receipts
         .lock()
@@ -555,4 +590,44 @@ async fn grants(State(s): State<App>, Query(q): Query<HashMap<String, String>>) 
     Ok(Json(
         json!({"session_id":sid,"items":s.approvals.list(sid)}),
     ))
+}
+async fn process_detail(
+    State(s): State<App>,
+    Path(id): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Data {
+    s.processes
+        .detail(
+            &id,
+            q.get("tail").and_then(|x| x.parse().ok()).unwrap_or(400),
+            false,
+        )
+        .map(Json)
+        .ok_or(Code::NOT_FOUND)
+}
+async fn stop_process(State(s): State<App>, Path(id): Path<String>) -> Data {
+    s.processes
+        .detail(&id, 0, true)
+        .map(Json)
+        .ok_or(Code::NOT_FOUND)
+}
+async fn process_events(State(s): State<App>) -> impl IntoResponse {
+    hub(s.processes.events.subscribe())
+}
+async fn agent_events(State(s): State<App>) -> impl IntoResponse {
+    hub(s.agents.events.subscribe())
+}
+fn hub(rx: tokio::sync::broadcast::Receiver<(&'static str, V)>) -> impl IntoResponse {
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok((kind, data)) => {
+                    return Some((Ok::<_, Infallible>(chat::event(kind, data)), rx));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => return None,
+            }
+        }
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
 }

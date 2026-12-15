@@ -198,6 +198,29 @@ fn linked(meta: &Metadata) -> bool {
 }
 
 impl Workspace {
+    pub(crate) fn command_root(&self) -> Result<PathBuf> {
+        if !self.still_bound()
+            || self.root.parent().is_none()
+            || self.home.starts_with(comparable(&self.root))
+        {
+            return Err(protected());
+        }
+        for key in [
+            "SystemRoot",
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "USERPROFILE",
+        ] {
+            if let Some(path) = variable(key).and_then(|p| fs::canonicalize(p).ok()) {
+                let p = comparable(&path);
+                let root = comparable(&self.root);
+                if p.starts_with(&root) || (key != "USERPROFILE" && root.starts_with(&p)) {
+                    return Err(protected());
+                }
+            }
+        }
+        Ok(self.root.clone())
+    }
     pub(crate) fn still_bound(&self) -> bool {
         let held = self
             .dir
@@ -327,6 +350,53 @@ mod mutations;
 pub(crate) use mutations::Receipts;
 #[path = "attachments.rs"]
 mod attachments;
+#[cfg(windows)]
+impl Workspace {
+    pub(crate) fn dependency(&self, raw: &str) -> Result<(PathBuf, std::fs::File)> {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        let reject = || {
+            ToolError::new(
+                "path_not_allowed",
+                "Choose a specific external dependency directory.",
+            )
+        };
+        let path = self.command_root()?.join(raw);
+        if raw.trim().is_empty() || !path.is_dir() {
+            return Err(reject());
+        }
+        let target = fs::canonicalize(path).map_err(|_| reject())?;
+        if !matches!(target.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::VerbatimDisk(_)|std::path::Prefix::Disk(_)))
+        {
+            return Err(reject());
+        }
+        let win =
+            fs::canonicalize(variable("SystemRoot").ok_or_else(reject)?).map_err(|_| reject())?;
+        let normalized = comparable(&target);
+        if target.parent().is_none()
+            || normalized.starts_with(comparable(&win))
+            || normalized.starts_with(&self.home)
+            || self.home.starts_with(&normalized)
+            || normalized.starts_with(comparable(&self.root))
+            || comparable(&self.root).starts_with(&normalized)
+            || target
+                .components()
+                .any(|c| matches!(c,Component::Normal(x) if sensitive(&x.to_string_lossy())))
+        {
+            return Err(reject());
+        }
+        // 保持目录句柄直到审批完成，防止等待期间目录被替换后授权给别的对象。
+        let file = fs::OpenOptions::new()
+            .access_mode(0x60080)
+            .custom_flags(0x02000000 | 0x00200000)
+            .open(&target)
+            .map_err(|_| reject())?;
+        let meta = file.metadata().map_err(|_| reject())?;
+        if !meta.is_dir() || meta.file_attributes() & 0x400 != 0 {
+            return Err(reject());
+        }
+        Ok((target, file))
+    }
+}
 #[cfg(test)]
 mod cancellation_tests {
     use super::*;
