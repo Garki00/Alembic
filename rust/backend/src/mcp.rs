@@ -1,4 +1,6 @@
 use super::*;
+#[path = "mcp_transport.rs"]
+mod transport;
 use crate::ToolError;
 use rmcp::{
     ServiceExt,
@@ -16,8 +18,44 @@ fn failed() -> ToolError {
 fn fingerprint(cfg: &V) -> String {
     format!("{:x}", Sha256::digest(cfg.to_string()))
 }
-pub(super) fn validate(cfg: &V) -> Result<StreamableHttpClientTransportConfig> {
-    if cfg["transport"] != "streamable_http" || cfg["deleted"] == true {
+pub(super) fn validate(cfg: &V) -> Result<()> {
+    if cfg["deleted"] == true || !cfg["oauth"].is_null() {
+        return Err(INVALID);
+    }
+    #[cfg(windows)]
+    if cfg["transport"] == "stdio" {
+        let path = FsPath::new(string(&cfg["command"]));
+        if !path.is_absolute()
+            || !path.is_file()
+            || !regular(path)
+            || !path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+            || cfg.get("args").is_some_and(|v| {
+                !v.is_array()
+                    || list(v)
+                        .iter()
+                        .any(|a| !a.is_string() || string(a).contains('\0'))
+            })
+            || cfg.get("env").is_some_and(|v| {
+                v.as_object().is_none_or(|o| {
+                    o.iter().any(|(k, v)| {
+                        k.is_empty()
+                            || k.contains(['=', '\0'])
+                            || !v.is_string()
+                            || string(v).contains('\0')
+                    })
+                })
+            })
+        {
+            return Err(INVALID);
+        }
+        return Ok(());
+    }
+    http_config(cfg).map(|_| ())
+}
+fn http_config(cfg: &V) -> Result<StreamableHttpClientTransportConfig> {
+    if !matches!(string(&cfg["transport"]), "streamable_http" | "sse") || cfg["deleted"] == true {
         return Err(INVALID);
     }
     let raw = string(&cfg["url"]);
@@ -50,14 +88,23 @@ pub(super) fn validate(cfg: &V) -> Result<StreamableHttpClientTransportConfig> {
     Ok(StreamableHttpClientTransportConfig::with_uri(raw.to_owned()).custom_headers(headers))
 }
 async fn rpc(s: &Server, cfg: &V, call: Option<(&str, &V)>) -> crate::Result<V> {
-    let transport = StreamableHttpClientTransport::with_client(
-        s.client.clone(),
-        validate(cfg).map_err(|_| failed())?,
-    );
+    validate(cfg).map_err(|_| failed())?;
     let timeout =
         std::time::Duration::from_secs(cfg["timeout"].as_u64().unwrap_or(15).clamp(1, 120));
     tokio::time::timeout(timeout, async {
-        let client = ().serve(transport).await.map_err(|_| failed())?;
+        let client = match string(&cfg["transport"]) {
+            "sse" => ().serve(transport::sse(&s.client, cfg).await?).await,
+            #[cfg(windows)]
+            "stdio" => ().serve(transport::stdio(s, cfg)?).await,
+            _ => {
+                ().serve(StreamableHttpClientTransport::with_client(
+                    s.client.clone(),
+                    http_config(cfg).map_err(|_| failed())?,
+                ))
+                .await
+            }
+        }
+        .map_err(|_| failed())?;
         let value = if let Some((name, args)) = call {
             let params = CallToolRequestParams::new(name.to_owned())
                 .with_arguments(args.as_object().ok_or_else(failed)?.clone());
@@ -92,7 +139,15 @@ pub(crate) async fn catalog(s: &Server) -> Result<Vec<V>> {
         let Ok(rows) = rpc(s, cfg, None).await else {
             continue;
         };
-        let endpoint = reqwest::Url::parse(string(&cfg["url"])).map_err(|_| BAD)?;
+        let host = if cfg["transport"] == "stdio" {
+            string(&cfg["command"]).to_string()
+        } else {
+            reqwest::Url::parse(string(&cfg["url"]))
+                .map_err(|_| BAD)?
+                .host_str()
+                .ok_or(BAD)?
+                .to_owned()
+        };
         for row in list(&rows).iter().take(128) {
             let tool = string(&row["name"]);
             let name = format!("mcp__{id}__{tool}");
@@ -106,7 +161,7 @@ pub(crate) async fn catalog(s: &Server) -> Result<Vec<V>> {
             {
                 continue;
             }
-            result.push(json!({"name":name,"description":string(&row["description"]),"input_schema":row["inputSchema"],"defer":true,"read_only":false,"mcp":id,"remote":tool,"host":endpoint.host_str(),"fingerprint":fingerprint(cfg)}));
+            result.push(json!({"name":name,"description":string(&row["description"]),"input_schema":row["inputSchema"],"defer":true,"read_only":false,"mcp":id,"remote":tool,"host":host,"fingerprint":fingerprint(cfg)}));
         }
     }
     Ok(result)

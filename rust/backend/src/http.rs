@@ -1,4 +1,6 @@
 use crate::{chat, store::*};
+#[path = "automations/mod.rs"]
+mod automations;
 #[path = "extensions.rs"]
 pub(crate) mod extensions;
 #[path = "settings_api.rs"]
@@ -24,13 +26,15 @@ use std::{
 };
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
+pub(crate) type ReceiptMap =
+    Mutex<HashMap<(String, std::path::PathBuf), crate::workspace::Receipts>>;
 pub(crate) struct Server {
     pub db: Store,
     pub agents: chat::subagents::Manager,
     pub processes: crate::processes::Processes,
     pub questions: crate::questions::Questions,
     pub approvals: crate::policy::Approvals,
-    pub receipts: Mutex<HashMap<(String, std::path::PathBuf), crate::workspace::Receipts>>,
+    pub receipts: ReceiptMap,
     pub client: reqwest::Client,
     running: Mutex<HashMap<String, CancellationToken>>,
     selection: Mutex<()>,
@@ -100,7 +104,9 @@ pub async fn serve() -> std::io::Result<()> {
         selection: Mutex::default(),
         token,
     });
+    let socket = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let router = settings_api::routes()
+        .merge(automations::routes(server.clone()).map_err(|_| invalid())?)
         .merge(extensions::routes())
         .route(
             "/api/bootstrap",
@@ -176,10 +182,13 @@ pub async fn serve() -> std::io::Result<()> {
         )
         .route("/api/subagents/{id}", get(agent_detail))
         .route("/api/subagents/{id}/stop", post(stop_agent))
+        .route("/",get(|| async {Json(json!({"name":"ALEMBIC API","version":env!("CARGO_PKG_VERSION"),"api":"/api","health":"/api/health","frontend":env::var("FRONTEND_URL").unwrap_or_else(|_|"http://127.0.0.1:5173".into())}))}))
         .layer(middleware::from_fn_with_state(server.clone(), auth))
-        .route("/api/health", get(|| async { Json(json!({"ok":true})) }))
+        .route("/api/health", get(|State(s):State<App>| async move {
+            let model=s.db.config("models").ok().map(|f|f.value["active_model_id"].clone());
+            Json(json!({"ok":true,"model":model,"time":chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs,true)}))
+        }))
         .with_state(server);
-    let socket = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     println!("http://{}", socket.local_addr()?);
     axum::serve(socket, router).await
 }
@@ -327,11 +336,11 @@ fn run_turn(s: App, body: V, role: Option<String>) -> Result<Response> {
         (file, turn)
     };
     tokio::spawn(async move {
-        let end = turn.run(&s, file, &tx, cancel).await;
+        let (kind, data) = turn.run(&s, file, &tx, cancel).await;
         if let Ok(mut running) = s.running.lock() {
             running.remove(&id);
         }
-        let _ = tx.send(Ok(end)).await;
+        let _ = tx.send(Ok(chat::event(kind, data))).await;
     });
     Ok(Sse::new(ReceiverStream::new(rx))
         .keep_alive(KeepAlive::default())
@@ -612,13 +621,22 @@ async fn stop_process(State(s): State<App>, Path(id): Path<String>) -> Data {
         .ok_or(Code::NOT_FOUND)
 }
 async fn process_events(State(s): State<App>) -> impl IntoResponse {
-    hub(s.processes.events.subscribe())
+    Sse::new(hub(s.processes.events.subscribe())).keep_alive(KeepAlive::default())
 }
 async fn agent_events(State(s): State<App>) -> impl IntoResponse {
-    hub(s.agents.events.subscribe())
+    use futures_util::StreamExt;
+    let approvals =
+        ReceiverStream::new(s.agents.subscribe_approvals()).map(|v| Ok(chat::event("approval", v)));
+    Sse::new(futures_util::stream::select(
+        hub(s.agents.events.subscribe()),
+        approvals,
+    ))
+    .keep_alive(KeepAlive::default())
 }
-fn hub(rx: tokio::sync::broadcast::Receiver<(&'static str, V)>) -> impl IntoResponse {
-    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+fn hub(
+    rx: tokio::sync::broadcast::Receiver<(&'static str, V)>,
+) -> impl futures_util::Stream<Item = std::result::Result<axum::response::sse::Event, Infallible>> {
+    futures_util::stream::unfold(rx, |mut rx| async move {
         loop {
             match rx.recv().await {
                 Ok((kind, data)) => {
@@ -628,6 +646,5 @@ fn hub(rx: tokio::sync::broadcast::Receiver<(&'static str, V)>) -> impl IntoResp
                 Err(_) => return None,
             }
         }
-    });
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    })
 }

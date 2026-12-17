@@ -312,6 +312,67 @@ fn explicit_ranges_cannot_exceed_the_token_budget() {
     );
 }
 #[test]
+fn pdf_and_workbook() {
+    let dir = temp();
+    let root = dir.path();
+    let body = "BT /F1 12 Tf 36 720 Td (Offline document) Tj ET";
+    let stream = format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len());
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        &stream,
+    ];
+    let mut pdf = String::from("%PDF-1.4\n");
+    let mut offsets = String::from("xref\n0 6\n0000000000 65535 f \n");
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push_str(&format!("{:010} 00000 n \n", pdf.len()));
+        pdf.push_str(&format!("{} 0 obj\n{object}\nendobj\n", i + 1));
+    }
+    let pos = pdf.len();
+    pdf.push_str(&format!(
+        "{offsets}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{pos}\n%%EOF\n"
+    ));
+    fs::write(root.join("a.pdf"), pdf).unwrap();
+    assert!(
+        text(call(root, "read_document", json!({"path":"a.pdf"}))).contains("Offline document")
+    );
+    let mut z = zip::ZipWriter::new(fs::File::create(root.join("a.xlsx")).unwrap());
+    for (name, content) in [
+        (
+            "[Content_Types].xml",
+            r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>"#,
+        ),
+        (
+            "_rels/.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#,
+        ),
+        (
+            "xl/workbook.xml",
+            r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="数据" sheetId="1" r:id="rId1"/></sheets></workbook>"#,
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#,
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>合计</t></is></c><c r="B1"><v>42</v></c></row></sheetData></worksheet>"#,
+        ),
+    ] {
+        z.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        z.write_all(content.as_bytes()).unwrap();
+    }
+    z.finish().unwrap();
+    let actual = text(call(root, "read_document", json!({"path":"a.xlsx"})));
+    assert!(
+        actual.contains("数据") && actual.contains("合计") && actual.contains("42"),
+        "{actual}"
+    );
+}
+#[test]
 fn documents() {
     let d = temp();
     let root = d.path();

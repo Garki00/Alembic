@@ -1,4 +1,6 @@
 pub(crate) mod git;
+#[cfg(any(test, windows))]
+pub(crate) mod runtimes;
 use crate::{Result, ToolError, Workspace};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf};
@@ -29,7 +31,7 @@ pub struct Report {
 }
 pub struct Running {
     child: Option<Box<dyn Child>>,
-    rx: tokio::sync::mpsc::Receiver<Output>,
+    pub(crate) rx: tokio::sync::mpsc::Receiver<Output>,
 }
 impl Running {
     pub fn pid(&self) -> u32 {
@@ -120,6 +122,8 @@ impl Sandbox for Unavailable {
     }
 }
 pub struct Request {
+    #[cfg(windows)]
+    service: Option<(PathBuf, std::io::PipeReader, tempfile::TempDir)>,
     pub root: PathBuf,
     git: bool,
     pub terminal: String,
@@ -179,6 +183,8 @@ impl Request {
             })
             .collect();
         Ok(Self {
+            #[cfg(windows)]
+            service: None,
             git: false,
             root: ws.command_root()?,
             terminal: "powershell".into(),
@@ -194,11 +200,31 @@ mod windows;
 pub use windows::Windows;
 #[cfg(windows)]
 pub(crate) use windows::run_command;
+pub(crate) fn elevated(command: &str) -> Option<(&'static str, &'static str)> {
+    use std::sync::LazyLock;
+    static RULES: LazyLock<Vec<(regex::Regex, &str, &str)>> = LazyLock::new(|| {
+        [
+        (r"\b(set-acl|chmod|chown)\b","permission_change","命令可能修改文件权限。"),
+        (r"\b(taskkill|stop-process|pkill|killall|kill)\b","process_kill","结束进程可能丢失未保存的数据。"),
+        (r"\b(iex|invoke-expression)\b|\b(curl|wget|irm|iwr|invoke-webrequest|invoke-restmethod)\b[^|]*\|","remote_execute","命令下载或动态执行代码。"),
+        (r"\b(schtasks|new-service|new-itemproperty|sc(?:\.exe)?\s+create)\b","persistence","命令可能创建持久化任务或服务。"),
+        (r"\b(set-executionpolicy|enable-psremoting|set-netfirewallprofile)\b","security_setting","命令修改系统安全设置。"),
+        (r"\b(npm\s+publish|twine\s+upload|gh\s+release\s+create|pip\s+.*upload|docker\s+push)\b","publish_artifact","命令向外部仓库发布内容。"),
+        (r"\.(ssh|aws|kube|gnupg|docker|env|netrc|npmrc|pypirc|pem|key|p12|pfx)\b|\bid_(rsa|ed25519|ecdsa)\b","credential_path","命令涉及凭据或私钥。"),
+        (r"\bdism\b.*\/apply-image","disk_image","磁盘映像操作可能覆盖数据。"),
+    ].into_iter().map(|(pat,id,reason)|(regex::Regex::new(&format!("(?i){pat}")).unwrap(),id,reason)).collect()
+    });
+    RULES
+        .iter()
+        .find(|(re, _, _)| re.is_match(command))
+        .map(|(_, id, reason)| (*id, *reason))
+}
 pub fn validate(command: &str) -> Result<()> {
     use std::sync::LazyLock;
     static DENIED: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r"(?ix)
  \b(format|diskpart|mkfs|bcdedit|bootrec|shutdown|restart-computer|stop-computer|takeown|icacls|mountvol|cipher|regedit|netsh|remove-item|rmdir|del|erase|rm|rd)\b
+ |\b(clear-disk|initialize-disk|format-volume|vssadmin\s+delete\s+shadows)\b
  |\b(reg|net|wsl|dd)(\.exe)?\s
  |-(enc|encodedcommand)\b|git\s+(reset|clean|push|rebase)\b|:\(\)\s*\{").unwrap()
     });

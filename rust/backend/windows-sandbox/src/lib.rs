@@ -73,6 +73,17 @@ impl Process {
         args: &str,
         env: &[(String, String)],
     ) -> io::Result<Self> {
+        Self::start_with_input(root, cwd, temp, exe, args, env, None)
+    }
+    pub fn start_with_input(
+        root: &Path,
+        cwd: &Path,
+        temp: &Path,
+        exe: &Path,
+        args: &str,
+        env: &[(String, String)],
+        input: Option<io::PipeReader>,
+    ) -> io::Result<Self> {
         let root = root.canonicalize()?;
         let cwd = cwd.canonicalize()?;
         let temp = temp.canonicalize()?;
@@ -123,7 +134,10 @@ impl Process {
         }
         environment.push(0);
         let token = security::restricted(&root, &temp, true)?;
-        let stdin = File::open("NUL")?;
+        let stdin: Box<dyn AsRawHandle> = match input {
+            Some(reader) => Box::new(reader),
+            None => Box::new(File::open("NUL")?),
+        };
         let (stdout, out) = io::pipe()?;
         let (stderr, err) = io::pipe()?;
         // SAFETY: Only three duplicated standard handles may be inherited. All pointed-to
@@ -142,7 +156,7 @@ impl Process {
                 ))?;
                 owned(h)
             };
-            let streams = [duplicate(&stdin)?, duplicate(&out)?, duplicate(&err)?];
+            let streams = [duplicate(&*stdin)?, duplicate(&out)?, duplicate(&err)?];
             let handles = streams.each_ref().map(|f| f.as_raw_handle());
             let mut bytes = 0;
             InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut bytes);

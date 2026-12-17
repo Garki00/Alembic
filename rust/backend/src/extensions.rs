@@ -56,7 +56,7 @@ fn config(db: &Store) -> Result<File> {
     }
     Ok(file)
 }
-fn regular(path: &FsPath) -> bool {
+pub(crate) fn regular(path: &FsPath) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
     };
@@ -69,7 +69,7 @@ fn regular(path: &FsPath) -> bool {
     }
     meta.is_dir() || meta.is_file()
 }
-fn text(path: &FsPath) -> Option<String> {
+pub(crate) fn text(path: &FsPath) -> Option<String> {
     if !regular(path) || !path.is_file() {
         return None;
     }
@@ -316,7 +316,7 @@ async fn mcp(
         let mut saved = f.value["mcp"].get(&id).cloned().unwrap_or(json!({}));
         let values = pick(
             &patch,
-            "name transport command args url env headers timeout",
+            "name transport command args url env headers timeout oauth",
         );
         saved
             .as_object_mut()

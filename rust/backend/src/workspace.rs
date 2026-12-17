@@ -14,6 +14,7 @@ pub struct Workspace {
     root: PathBuf,
     original: PathBuf,
     home: PathBuf,
+    private_automation: bool,
     cancel: tokio_util::sync::CancellationToken,
     deadline: Option<std::time::Instant>,
 }
@@ -70,15 +71,18 @@ fn variable(name: &str) -> Option<PathBuf> {
 }
 
 pub(crate) fn app_home() -> Result<PathBuf> {
+    let Some(path) = variable("ALEMBIC_HOME").or_else(|| variable("SMART_AGENT_HOME")) else {
+        return default_home();
+    };
+    if let Ok(rest) = path.strip_prefix("~") {
+        resolve(env::home_dir().ok_or_else(config_error)?.join(rest))
+    } else {
+        resolve(path)
+    }
+}
+pub(crate) fn default_home() -> Result<PathBuf> {
     let user = || env::home_dir().ok_or_else(config_error);
-    let raw = if let Some(path) = variable("ALEMBIC_HOME").or_else(|| variable("SMART_AGENT_HOME"))
-    {
-        if let Ok(rest) = path.strip_prefix("~") {
-            user()?.join(rest)
-        } else {
-            path
-        }
-    } else if cfg!(windows) {
+    let raw = if cfg!(windows) {
         match variable("APPDATA") {
             Some(p) => p,
             None => user()?.join("AppData/Roaming"),
@@ -121,7 +125,7 @@ pub(crate) fn resolve(raw: PathBuf) -> Result<PathBuf> {
     Err(config_error())
 }
 
-fn comparable(path: &Path) -> PathBuf {
+pub(crate) fn comparable(path: &Path) -> PathBuf {
     if cfg!(windows) {
         PathBuf::from(path.to_string_lossy().to_lowercase())
     } else {
@@ -250,13 +254,27 @@ impl Workspace {
         Ok(())
     }
     pub fn open(root: PathBuf) -> Result<Self> {
+        Self::open_scoped(root, false)
+    }
+    pub(crate) fn automation(db: &crate::store::Store) -> Result<Self> {
+        // 只允许后端指定的专用子目录，普通工作区不能借此打开应用数据。
+        let expected = db
+            .automation_path("automation-workspace")
+            .map_err(|_| protected())?;
+        let ws = Self::open_scoped(expected.clone(), true)?;
+        if ws.root != expected || !comparable(&ws.root).starts_with(&ws.home) {
+            return Err(protected());
+        }
+        Ok(ws)
+    }
+    fn open_scoped(root: PathBuf, private_automation: bool) -> Result<Self> {
         if root.as_os_str().is_empty() {
             return Err(config_error());
         }
         let original = std::path::absolute(root).map_err(|_| config_error())?;
         let root = fs::canonicalize(&original).map_err(|_| config_error())?;
         let home = comparable(&app_home()?);
-        if comparable(&root).starts_with(&home) {
+        if !private_automation && comparable(&root).starts_with(&home) {
             return Err(protected());
         }
         let dir = Dir::open_ambient_dir(&root, ambient_authority()).map_err(|_| config_error())?;
@@ -264,6 +282,7 @@ impl Workspace {
             dir,
             root,
             original,
+            private_automation,
             home,
             cancel: Default::default(),
             deadline: None,
@@ -292,7 +311,9 @@ impl Workspace {
             let name = part.to_str().ok_or_else(escape)?;
             check_name(name)?;
             path.push(part);
-            if comparable(&self.root.join(&path)).starts_with(&self.home) {
+            if !self.private_automation
+                && comparable(&self.root.join(&path)).starts_with(&self.home)
+            {
                 return Err(protected());
             }
             metadata = self.dir.symlink_metadata(&path).map_err(access_error)?;

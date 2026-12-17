@@ -14,6 +14,11 @@ pub fn request(client: &Client, p: &V, model: &V, mut payload: V) -> RequestBuil
     let root = string(&p["base_url"]).trim_end_matches('/');
     let messages = list(&payload["messages"]);
     let tools = list(&payload["tools"]);
+    let limit = model["max_output_tokens"].as_u64().filter(|n| *n > 0);
+    let effort = match string(&model["thinking"]) {
+        e @ ("low" | "high" | "max") if model["supports_reasoning"] == true => Some(e),
+        _ => None,
+    };
     let path = match mode(p) {
         "anthropic" => {
             let mut system = vec![];
@@ -40,12 +45,7 @@ pub fn request(client: &Client, p: &V, model: &V, mut payload: V) -> RequestBuil
  }
             }
             let mut body = pick(&payload, "model temperature stream");
-            body["max_tokens"] = json!(
-                model["max_output_tokens"]
-                    .as_u64()
-                    .filter(|n| *n > 0)
-                    .unwrap_or(4096)
-            );
+            body["max_tokens"] = json!(limit.unwrap_or(8192));
             body["system"] = json!(system.join("\n"));
             body["messages"] = json!(history);
             if !tools.is_empty() {
@@ -87,6 +87,12 @@ pub fn request(client: &Client, p: &V, model: &V, mut payload: V) -> RequestBuil
             let mut body = pick(&payload, "model temperature stream");
             body["input"] = json!(input);
             body["store"] = json!(false);
+            body["max_output_tokens"] = json!(limit.unwrap_or(8192));
+            if let Some(e) = effort {
+                // Responses 与 Python 适配器一致，max 映射为 high，推理请求不发送采样温度。
+                body.as_object_mut().unwrap().remove("temperature");
+                body["reasoning"] = json!({"effort":if e=="max"{"high"}else{e},"summary":"auto"});
+            }
             if !tools.is_empty() {
                 body["tools"] = json!(
                     tools
@@ -102,7 +108,15 @@ pub fn request(client: &Client, p: &V, model: &V, mut payload: V) -> RequestBuil
             payload = body;
             "responses"
         }
-        _ => "chat/completions",
+        _ => {
+            if let Some(n) = limit {
+                payload["max_tokens"] = json!(n)
+            }
+            if let Some(e) = effort {
+                payload["reasoning_effort"] = json!(e)
+            }
+            "chat/completions"
+        }
     };
     let req = client.post(format!("{root}/{path}")).json(&payload);
     if key.is_empty() {

@@ -1,5 +1,11 @@
 # 子代理
 
+## 独立 Rust 后端（M2）
+
+按内置、数据目录 `data/agents/`、工作区 `.alembic/agents/` 的顺序加载 Markdown 与 YAML 头，同名后者优先。用户和项目定义不套用内置类型的模型偏好。支持 tools、disallowedTools、model、thinking、permissionMode、injectContext 和 background。子任务只能收紧父权限，不能递归委派。显式模型或推理档位不可用时返回对应错误。
+
+前台审批随父轮传递，后台审批通过 `/api/subagents/events` 订阅，仍由审批接口回执。没有可用接收端时拒绝。后台完成通知可触发一次内部续跑，send_message 用于续接已完成的子会话。实验设置 praise_subagent 默认关闭，启用后仅对成功报告发起不带工具的点评请求，与同父任务共享模型请求队列。点评只通过 praise 事件发送，失败或超时不影响报告。
+
 子代理把一段独立的多步工作交给子运行完成，父对话只保留结论。每个子代理有自己的会话历史、工具面和上下文压缩，可以前台等待，也可以后台运行并在完成时回到父会话继续。
 
 ## 使用方式

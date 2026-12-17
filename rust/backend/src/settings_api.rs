@@ -1,10 +1,13 @@
 use super::*;
+#[path = "folders.rs"]
+mod folders;
 use crate::tools;
 use axum::{
     extract::OriginalUri,
     http::Method,
     routing::{delete, patch, put},
 };
+use folders::{browse, pick_workspace};
 
 pub(super) fn routes() -> Router<App> {
     Router::new()
@@ -20,6 +23,8 @@ pub(super) fn routes() -> Router<App> {
             patch(thinking),
         )
         .route("/api/workspaces", post(add_workspace))
+        .route("/api/workspaces/browse", get(browse))
+        .route("/api/workspaces/pick", post(pick_workspace))
         .route(
             "/api/workspaces/{id}",
             patch(rename_workspace).delete(remove_workspace),

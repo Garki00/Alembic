@@ -118,11 +118,13 @@ impl File {
 pub struct Store {
     pub(crate) home: PathBuf,
     role: Option<String>,
+    automation: bool,
 }
 impl Store {
     pub fn new() -> Result<Self> {
         Ok(Self {
             role: None,
+            automation: false,
             home: workspace::app_home().map_err(|_| BAD)?,
         })
     }
@@ -139,11 +141,25 @@ impl Store {
     }
     fn memory(&self) -> Result<PathBuf> {
         let dir = self.path("MEMORY_DIR", self.home.join("memory"))?;
-        if let Some(id) = &self.role {
+        if self.automation {
+            Self::child(dir.join("automations"))
+        } else if let Some(id) = &self.role {
             Self::child(dir.join("roles").join(id))
         } else {
             Ok(dir)
         }
+    }
+    pub(crate) fn automation_store(&self) -> Self {
+        Self {
+            home: self.home.clone(),
+            role: None,
+            automation: true,
+        }
+    }
+    pub(crate) fn automation_path(&self, name: &str) -> Result<PathBuf> {
+        let dir = self.path("DATA_DIR", self.home.join("data"))?;
+        fs::create_dir_all(&dir).map_err(io_error)?;
+        Self::child(dir.join(name))
     }
     fn child(dir: PathBuf) -> Result<PathBuf> {
         if workspace::resolve(dir.clone()).map_err(|_| BAD)? != dir {
@@ -168,6 +184,7 @@ impl Store {
             Self {
                 home: self.home.clone(),
                 role: Some(id.into()),
+                automation: false,
             },
             role.clone(),
         ))
@@ -362,7 +379,7 @@ impl Store {
         let enabled = self.enabled(active)?;
         let config = self.config("tools")?.value;
         let tools:Vec<_>=list(&tools::http_catalog()).iter().filter(|t|t["name"]!="send_message").map(|t|{
- let n=&t["name"];let entry=tools::entry(t);json!({"name":entry,"label":t["label"].as_str().unwrap_or(entry),"description":t["description"],"enabled":enabled.contains(t),"default_enabled":t["default_enabled"]!=false,"capability":tools::capability(t),"risk":if t["exec"]==true{"exec"}else if t["read_only"]==true{"read"}else{"write"},"fields":tools::fields(t,&config["tools"][entry]["config"]),"tool_names":if n=="agent"{json!(["agent","send_message"])}else{json!([n])}})
+ let n=&t["name"];let entry=tools::entry(t);json!({"name":entry,"label":t["label"].as_str().unwrap_or(entry),"description":t["description"],"enabled":enabled.contains(t),"default_enabled":t["default_enabled"]!=false,"capability":tools::capability(t),"risk":if t["exec"]==true{"exec"}else if t["read_only"]==true{"read"}else{"write"},"fields":tools::fields(t,&config["tools"][entry]["config"]),"timeout":t["timeout"],"defer":t["defer"]==true,"tool_names":if n=="praise_subagent"{json!([])}else if n=="agent"{json!(["agent","send_message"])}else{json!([n])}})
  }).collect();
         out["first_run"] = json!(models.original.is_none());
         out["needs_setup"] = json!(out["active_model"].is_null());

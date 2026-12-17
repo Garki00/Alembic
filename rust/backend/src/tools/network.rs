@@ -12,7 +12,7 @@ pub fn catalog() -> Vec<Value> {
  ("fetch_url","Read a public HTTP(S) URL. Returns plain text without scripts.",json!({"url":{"type":"string"},"max_chars":{"type":"integer","minimum":0}}),"url"),
  ("web_search","Search the public web with Bing. Returns titles and URLs.",json!({"query":{"type":"string"},"max_results":{"type":"integer","minimum":0}}),"query"),
  ("download_file","Download a public URL to a workspace file. Overwrite requires a prior full read.",json!({"url":{"type":"string"},"path":{"type":"string"},"overwrite":{"type":"boolean"}}),"url")
- ].into_iter().map(|(name,description,properties,key)|json!({"name":name,"description":description,"network":true,"defer":name=="download_file","read_only":name!="download_file","input_schema":{"type":"object","required":[key],"properties":properties,"additionalProperties":false}})).collect()
+ ].into_iter().map(|(name,description,properties,key)|json!({"name":name,"description":description,"network":true,"timeout":match name {"fetch_url"=>Some(60),"web_search"=>Some(45),_=>None},"defer":name=="download_file","read_only":name!="download_file","input_schema":{"type":"object","required":[key],"properties":properties,"additionalProperties":false}})).collect()
 }
 fn invalid() -> ToolError {
     ToolError::new(

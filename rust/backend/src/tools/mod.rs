@@ -131,17 +131,17 @@ const WRITES: &[(&str, &str, &str)] = &[
     ),
     (
         "delete_file",
-        "Remove a previously read regular file.",
+        "Remove a file or directory. Read every file first. For nonempty directories, confirm all contents before setting recursive=true.",
         "path",
     ),
     (
         "move_file",
-        "Move a previously read file to a new destination.",
+        "Move a file or directory to a new destination. Read every file first.",
         "source destination",
     ),
     (
         "copy_file",
-        "Copy a previously read file.",
+        "Copy a file or directory. Read every file first. Directory destinations must be new.",
         "source destination",
     ),
 ];
@@ -198,15 +198,25 @@ pub(crate) fn fields(t: &Value, cfg: &Value) -> Vec<Value> {
  json!({"key":key,"label":f["label"],"value":if secret{""}else{v},"value_set":!v.is_empty(),"secret":secret,"multiline":f["multiline"]==true,"required":true,"kind":"text","options":[],"placeholder":"","hint":if secret&&!v.is_empty(){"已设置"}else{""}})
  }).collect()
 }
+fn search_spec() -> Value {
+    json!({"scope":"control","read_only":true,"name":"tools_search","description":"Load matching deferred tool schemas.","input_schema":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}})
+}
 pub(crate) fn http_catalog() -> Value {
     let mut result = catalog();
+    result.as_array_mut().unwrap().extend([
+        search_spec(),
+        json!({
+            "name":"praise_subagent","label":"子代理点评","scope":"control","read_only":true,
+            "description":"Provide feedback after a successful child task.","default_enabled":false
+        }),
+    ]);
     result
         .as_array_mut()
         .unwrap()
         .extend(crate::chat::subagents::catalog());
     result.as_array_mut().unwrap().push(imagegen::spec());
     result.as_array_mut().unwrap().push(json!({"name":"mock_lookup","entry":"mock_data","label":"模拟数据","scope":"mock","default_enabled":false,"read_only":true,"defer":true,"fields":[{"key":"MOCK_TEXT","label":"内容","multiline":true}],"description":"Return configured test data and echo an optional query.","input_schema":{"type":"object","properties":{"query":{"type":"string"}}}}));
-    result.as_array_mut().unwrap().push(json!({"name":"get_weather","label":"天气","network":true,"read_only":true,"defer":true,"fields":[{"key":"QWEATHER_KEY_ID","label":"密钥 ID","secret":true},{"key":"QWEATHER_PROJECT_ID","label":"项目 ID"},{"key":"QWEATHER_DEVELOPER_ID","label":"开发者 ID"},{"key":"QWEATHER_PRIVATE_KEY","label":"私钥","secret":true,"multiline":true},{"key":"QWEATHER_API_HOST","label":"和风天气 API 主机"}],"description":"Get current weather for a city using QWeather.","input_schema":{"type":"object","required":["city"],"properties":{"city":{"type":"string"}}}}));
+    result.as_array_mut().unwrap().push(json!({"name":"get_weather","default_enabled":false,"label":"天气","network":true,"read_only":true,"defer":true,"fields":[{"key":"QWEATHER_KEY_ID","label":"密钥 ID","secret":true},{"key":"QWEATHER_PROJECT_ID","label":"项目 ID"},{"key":"QWEATHER_DEVELOPER_ID","label":"开发者 ID"},{"key":"QWEATHER_PRIVATE_KEY","label":"私钥","secret":true,"multiline":true},{"key":"QWEATHER_API_HOST","label":"和风天气 API 主机"}],"description":"Get current weather for a city using QWeather.","input_schema":{"type":"object","required":["city"],"properties":{"city":{"type":"string"}}}}));
     result
         .as_array_mut()
         .unwrap()
@@ -248,7 +258,7 @@ pub(crate) fn http_catalog() -> Value {
                 json!(["message"]),
             ),
         ] {
-            result.as_array_mut().unwrap().push(json!({"name":name,"description":description,"read_only":false,"exec":true,"git":true,"input_schema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}}));
+            result.as_array_mut().unwrap().push(json!({"name":name,"description":description,"read_only":false,"exec":true,"git":true,"defer":true,"input_schema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}}));
         }
         for (name, description) in [
             (
@@ -270,7 +280,7 @@ pub(crate) fn http_catalog() -> Value {
             } else {
                 vec!["process_id"]
             };
-            result.as_array_mut().unwrap().push(json!({"name":name,"description":description,"process":true,"read_only":name!="stop_process","input_schema":{"type":"object","required":required,"properties":{"process_id":{"type":"string"},"pattern":{"type":"string"},"tail":{"type":"integer"},"timeout":{"type":"integer"}}}}))
+            result.as_array_mut().unwrap().push(json!({"name":name,"description":description,"process":true,"defer":name!="stop_process","read_only":name!="stop_process","input_schema":{"type":"object","required":required,"properties":{"process_id":{"type":"string"},"pattern":{"type":"string"},"tail":{"type":"integer"},"timeout":{"type":"integer"}}}}))
         }
     }
     for (name, desc, fields) in WRITES {
@@ -285,6 +295,7 @@ pub(crate) fn http_catalog() -> Value {
             }
             "edit_file" => props["replace_all"] = json!({"type":"boolean"}),
             "copy_file" => props["overwrite"] = json!({"type":"boolean"}),
+            "delete_file" => props["recursive"] = json!({"type":"boolean"}),
             _ => {}
         }
         result.as_array_mut().unwrap().push(json!({"name":name,"description":desc,"read_only":false,"input_schema":{"type":"object","properties":props,"required":required,"additionalProperties":false}}))
@@ -300,7 +311,7 @@ pub(crate) fn exposed(tools: &[Value], search: bool) -> Vec<Value> {
         .cloned()
         .collect::<Vec<_>>();
     if visible.len() != tools.len() {
-        visible.push(json!({"name":"tools_search","description":"Load matching deferred tool schemas.","input_schema":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}));
+        visible.push(search_spec());
         visible.push(json!({"name":"deferred_tool_call","description":"Call a deferred tool after loading its schema.","input_schema":{"type":"object","properties":{"name":{"type":"string"},"input":{"type":"object"}},"required":["name"]}}));
     }
     visible

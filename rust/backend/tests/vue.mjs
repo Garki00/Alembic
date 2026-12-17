@@ -75,5 +75,13 @@ export async function vue(root,api,exe){
  const message=await Promise.race([result,sleep(40000,'timeout',{ref:false}),once(browser,'exit').then(()=> 'browser exited')])
  if(message!=='OK')throw Error(message)
  console.log('Vue OK')
- }finally{browser.kill();server.closeAllConnections();server.close();await sleep(600)}
+ }finally{
+   if(browser.exitCode===null&&browser.signalCode===null){
+     const exited=once(browser,'exit')
+     browser.kill()
+     await Promise.race([exited,sleep(5000,undefined,{ref:false})])
+   }
+   server.closeAllConnections()
+   server.close()
+ }
 }

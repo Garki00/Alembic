@@ -19,6 +19,69 @@ impl Child for Tree {
     }
 }
 impl Windows {
+    pub(crate) fn service(
+        &self,
+        exe: PathBuf,
+        args: Vec<String>,
+        vars: BTreeMap<String, String>,
+    ) -> Result<(Running, std::io::PipeWriter)> {
+        // 服务参数按 Windows argv 规则逐项编码，不交给命令解释器；工作目录和临时目录均按次隔离。
+        let root = tempfile::tempdir_in(&self.scratch).map_err(|_| unavailable())?;
+        let (reader, writer) = std::io::pipe().map_err(|_| unavailable())?;
+        let quote = |s: String| {
+            let mut out = String::from("\"");
+            let mut slash = 0;
+            for c in s.chars() {
+                if c == '\\' {
+                    slash += 1;
+                    continue;
+                }
+                out.push_str(&"\\".repeat(if c == '"' { 2 * slash + 1 } else { slash }));
+                slash = 0;
+                out.push(c)
+            }
+            out.push_str(&"\\".repeat(2 * slash));
+            out.push('"');
+            out
+        };
+        let mut environment = BTreeMap::new();
+        for key in [
+            "SYSTEMROOT",
+            "WINDIR",
+            "SYSTEMDRIVE",
+            "PATH",
+            "PATHEXT",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "PROGRAMFILES",
+            "NUMBER_OF_PROCESSORS",
+        ] {
+            if let Ok(value) = std::env::var(key) {
+                environment.insert(key.to_owned(), value);
+            }
+        }
+        for (key, value) in vars {
+            let key = key.to_ascii_uppercase();
+            if environment.contains_key(&key)
+                || key.starts_with("ALEMBIC_")
+                || matches!(key.as_str(), "TEMP" | "TMP" | "TMPDIR" | "COMSPEC")
+            {
+                return Err(unavailable());
+            }
+            environment.insert(key, value);
+        }
+        let request = Request {
+            root: root.path().to_owned(),
+            service: Some((exe, reader, root)),
+            git: false,
+            terminal: String::new(),
+            cwd: PathBuf::new(),
+            command: args.into_iter().map(quote).collect::<Vec<_>>().join(" "),
+            environment,
+        };
+        Ok((self.spawn(request)?, writer))
+    }
     pub fn new(path: PathBuf) -> Result<Self> {
         let resolved = crate::workspace::resolve(path.clone())?;
         if resolved != path && path.starts_with(r"\\?\") {
@@ -51,10 +114,18 @@ fn pump(
 }
 impl Sandbox for Windows {
     fn spawn(&self, request: Request) -> Result<Running> {
-        validate(&request.command)?;
+        if request.service.is_none() {
+            validate(&request.command)?;
+        }
         let system =
             PathBuf::from(std::env::var_os("SystemRoot").ok_or_else(unavailable)?).join("System32");
-        let (exe, args) = if request.git {
+        let mut input = None;
+        let mut service_root = None;
+        let (exe, args) = if let Some((exe, reader, root)) = request.service {
+            input = Some(reader);
+            service_root = Some(root);
+            (exe, request.command)
+        } else if request.git {
             (
                 PathBuf::from(std::env::var_os("ProgramFiles").ok_or_else(unavailable)?)
                     .join("Git/cmd/git.exe"),
@@ -90,14 +161,19 @@ impl Sandbox for Windows {
             }
         };
         let temp = tempfile::tempdir_in(&self.scratch).map_err(|_| unavailable())?;
-        let env: Vec<_> = request.environment.into_iter().collect();
-        let mut process = Process::start(
+        let mut environment = request.environment;
+        if let Some(bundle) = super::runtimes::installed()? {
+            bundle.prepare(&request.root, &mut environment)?;
+        }
+        let env: Vec<_> = environment.into_iter().collect();
+        let mut process = Process::start_with_input(
             &request.root,
             &request.root.join(request.cwd),
             temp.path(),
             &exe,
             &args,
             &env,
+            input,
         )
         .map_err(|e| {
             eprintln!("启动受限进程失败：{e}");
@@ -121,6 +197,7 @@ impl Sandbox for Windows {
             let _ = process.terminate();
             let _ = out.join();
             let _ = err.join();
+            drop(service_root);
             if temp.close().is_err() {
                 eprintln!("沙盒临时目录清理失败。")
             }

@@ -33,6 +33,7 @@ base64 = "0.22"
 futures-util = "0.3"
 sha2 = "0.10"
 serde_yaml_ng = "0.10"
+rusqlite = { version = "0.44", features = ["bundled"] }
 
 [target.'cfg(windows)'.dependencies]
 rfd = { version = "0.17", default-features = false }

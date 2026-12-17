@@ -3,7 +3,7 @@ use crate::store::{list, string};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::multipart::{Form, Part};
 pub fn spec() -> Value {
-    json!({"name":"generate_image","read_only":false,"defer":true,"description":"Generate an image from a prompt or edit up to four workspace image references. Files are saved in .alembic/generated/.","input_schema":{"type":"object","required":["prompt"],"properties":{"prompt":{"type":"string","maxLength":4000},"size":{"type":"string"},"reference_images":{"type":"array","maxItems":4,"items":{"type":"string"}}}}})
+    json!({"name":"generate_image","read_only":false,"description":"Generate an image from a prompt or edit up to four workspace image references. Files are saved in .alembic/generated/.","input_schema":{"type":"object","required":["prompt"],"properties":{"prompt":{"type":"string","maxLength":4000},"size":{"type":"string"},"reference_images":{"type":"array","maxItems":4,"items":{"type":"string"}}}}})
 }
 pub fn selected(models: &Value) -> Option<(&Value, &str)> {
     let providers = list(&models["providers"]);

@@ -7,11 +7,22 @@ use std::{
 };
 use tokio::sync::oneshot;
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Decision {
     Deny,
     Ask,
+    ExplicitAsk,
     Allow,
+}
+impl Decision {
+    pub fn prompt(self, enabled: bool, remembered: bool) -> Self {
+        // 显式询问不能被旧会话授权跳过，关闭人工通道时也不能自动放行。
+        match self {
+            Self::ExplicitAsk if !enabled => Deny,
+            Ask if remembered || !enabled => Allow,
+            d => d,
+        }
+    }
 }
 
 fn matches(pattern: &str, value: &str) -> bool {
@@ -43,6 +54,9 @@ pub fn decide(
     mode: &str,
     read: bool,
 ) -> Result<Decision> {
+    if !matches!(mode, "plan" | "build" | "edit" | "yolo") {
+        return Err(BAD);
+    }
     let mut ask = false;
     let mut allow = false;
     for (project, p) in policies.iter().enumerate() {
@@ -79,12 +93,17 @@ pub fn decide(
     }
     Ok(if mode == "plan" && !read {
         Deny
-    } else if ask {
-        Ask
+    } else if ask || name == "sandbox_access" {
+        ExplicitAsk
     } else if read
         || allow
         || mode == "yolo"
         || (mode == "edit" && crate::tools::edit_permission(name))
+        || (mode == "edit"
+            && matches!(name, "run_command" | "start_process")
+            && subjects.len() == 1
+            && crate::sandbox::validate(subjects[0]).is_ok()
+            && crate::sandbox::elevated(subjects[0]).is_none())
     {
         Allow
     } else {
@@ -167,7 +186,7 @@ mod tests {
         let r = json!({"rules":{"ask":[{"tool":"write_file","content":"docs/*"}],"deny":[{"tool":"*","content":"docs/private"}],"allow":[{"tool":"*"}]}});
         for (mode, path, want) in [
             ("yolo", "docs/private", Deny),
-            ("edit", "docs/public", Ask),
+            ("edit", "docs/public", ExplicitAsk),
             ("plan", "a", Deny),
             ("build", "a", Allow),
         ] {
@@ -201,5 +220,25 @@ mod tests {
         let (id, _, guard) = a.begin();
         drop(guard);
         assert!(!a.resolve(&id, "once"));
+    }
+    #[test]
+    fn command_and_session_boundaries() {
+        let p = [json!({}), json!({})];
+        for (tool, subject, mode, want) in [
+            ("run_command", "echo ready", "edit", Allow),
+            ("start_process", "echo ready", "edit", Allow),
+            ("run_command", "npm publish", "edit", Ask),
+            ("run_command", "npm publish", "yolo", Allow),
+            ("run_command", "echo ready", "plan", Deny),
+            ("sandbox_access", "path", "yolo", ExplicitAsk),
+        ] {
+            assert_eq!(decide(&p, tool, &[subject], mode, false).unwrap(), want);
+        }
+        assert_eq!(ExplicitAsk.prompt(false, true), Deny);
+        assert_eq!(ExplicitAsk.prompt(true, true), ExplicitAsk);
+        assert_eq!(Ask.prompt(false, false), Allow);
+        assert_eq!(Ask.prompt(true, true), Allow);
+        assert_eq!(Deny.prompt(false, true), Deny);
+        assert!(decide(&p, "run_command", &["echo"], "invalid", false).is_err());
     }
 }

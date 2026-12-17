@@ -1,8 +1,12 @@
 # Portable command runtimes
 
+On 2026-12-17, `node rust/backend/tests/runtimes.mjs` verified a disposable copy of the standalone Rust EXE with the locked Windows bundle beside it. With an empty host PATH, a restricted command reported Python 3.13.18, Node.js 26.13.1 and pnpm 12.21.0. Installer validation is tracked separately in M3.
+
 ALEMBIC bundles native Windows x64 Node.js, pnpm and a full CPython distribution. Commands receive these directories first on their sanitized PATH. No runtime is downloaded when the agent executes a command. Command approval and the Windows write-restricted sandbox remain mandatory; missing sandbox support still fails closed.
 
 ## Build and provision
+
+The standalone Rust backend on Windows looks for `runtimes/win32-x64` beside its executable. Its command launcher and workspace dependency prompt share the same resolver. The bundle needs `bin/pnpm.cmd`, `node/node.exe`, `python/python.exe` and `pnpm/pnpm.exe`. Versions come from `installed.json` when available. With no bundle, development commands keep their sanitized PATH. An incomplete or redirected bundle blocks command launch. The launcher rejects overlap with the command workspace and grants read and execute access before starting the restricted process. Packaging and verification remain separate steps.
 
 From the repository root, using the build Python:
 

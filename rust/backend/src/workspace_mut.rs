@@ -1,5 +1,7 @@
 #[path = "patch.rs"]
 mod patch;
+#[path = "tree.rs"]
+mod tree;
 use super::*;
 use crate::{store::string, tools};
 use serde_json::Value as V;
@@ -28,7 +30,8 @@ impl Workspace {
                 x.as_os_str().to_string_lossy().to_lowercase().as_str(),
                 ".git" | ".alembic"
             )
-        }) || comparable(&self.root.join(&path)).starts_with(&self.home)
+        }) || (!self.private_automation
+            && comparable(&self.root.join(&path)).starts_with(&self.home))
         {
             return Err(protected());
         }
@@ -262,6 +265,56 @@ fn replace(content: &str, args: &V) -> Result<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn tree_operations() {
+        let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let dir = temp.path();
+        fs::create_dir_all(dir.join("a/sub")).unwrap();
+        fs::write(dir.join("a/sub/x"), "one").unwrap();
+        let ws = Workspace::open(dir.into()).unwrap();
+        let mut r = Receipts::default();
+        let args = json!({"source":"a","destination":"b"});
+        let tree = ws.tree("copy_file", &args).unwrap().unwrap();
+        assert!(tree.subjects().contains(&"b/sub/x".to_string()));
+        assert_eq!(r.apply_tree(&ws, &tree).unwrap_err().code, "read_required");
+        r.execute(&ws, "read_file", &json!({"path":"a/sub/x"}))
+            .unwrap();
+        fs::write(dir.join("a/extra"), "later").unwrap();
+        assert!(r.apply_tree(&ws, &tree).is_err());
+        assert!(!dir.join("b").exists());
+        fs::remove_file(dir.join("a/extra")).unwrap();
+        assert!(
+            ws.tree("copy_file", &json!({"source":"a","destination":"a/sub/b"}))
+                .is_err()
+        );
+        r.apply_tree(&ws, &tree).unwrap();
+        assert_eq!(fs::read(dir.join("b/sub/x")).unwrap(), b"one");
+        assert!(ws.tree("delete_file", &json!({"path":"a"})).is_err());
+        let mv = ws
+            .tree("move_file", &json!({"source":"a","destination":"c"}))
+            .unwrap()
+            .unwrap();
+        r.apply_tree(&ws, &mv).unwrap();
+        assert!(!dir.join("a").exists());
+        r.execute(&ws, "read_file", &json!({"path":"c/sub/x"}))
+            .unwrap();
+        let del = ws
+            .tree("delete_file", &json!({"path":"c","recursive":true}))
+            .unwrap()
+            .unwrap();
+        fs::write(dir.join("c/sub/x"), "two").unwrap();
+        assert_eq!(r.apply_tree(&ws, &del).unwrap_err().code, "stale_read");
+        r.execute(&ws, "read_file", &json!({"path":"c/sub/x"}))
+            .unwrap();
+        r.apply_tree(&ws, &del).unwrap();
+        assert!(!dir.join("c").exists());
+        fs::write(dir.join("b/.env"), "protected").unwrap();
+        assert!(
+            ws.tree("delete_file", &json!({"path":"b","recursive":true}))
+                .is_err()
+        );
+        assert!(dir.join("b/.env").exists());
+    }
     #[test]
     fn receipts() {
         let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
