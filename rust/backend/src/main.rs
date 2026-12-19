@@ -42,7 +42,7 @@ fn serve(workspace: &Workspace) -> io::Result<()> {
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
-    let usage = "用法：alembic-backend --http、--workspace <工作区目录> 或 --import <旧数据根目录>（须指定空的 ALEMBIC_HOME）。";
+    let usage = "用法：alembic-backend --desktop、--http、--workspace <工作区目录> 或 --import <旧数据根目录>（须指定空的 ALEMBIC_HOME）。";
     match (args.next(), args.next(), args.next()) {
         (Some(flag), None, None) if flag == "--help" => {
             println!("{usage}");
@@ -73,13 +73,26 @@ fn main() -> ExitCode {
                 }
             }
         }
-        (Some(flag), None, None) if flag == "--http" => match alembic_backend::http::serve() {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(_) => {
-                eprintln!("启动失败，请检查数据路径、端口和 ALEMBIC_TOKEN。");
-                ExitCode::FAILURE
+        (Some(flag), None, None) if flag == "--desktop" || flag == "--http" => {
+            if flag == "--desktop" {
+                if alembic_backend::migration::check_desktop_home().is_err() {
+                    eprintln!("请指定与旧版数据隔离的 ALEMBIC_HOME。");
+                    return ExitCode::FAILURE;
+                }
+                // Electron 独占管道写端。主进程崩溃也会关闭管道，避免孤儿调度器继续写入。
+                std::thread::spawn(|| {
+                    let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+                    std::process::exit(0);
+                });
             }
-        },
+            match alembic_backend::http::serve() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(_) => {
+                    eprintln!("启动失败，请检查数据路径、端口和 ALEMBIC_TOKEN。");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         _ => {
             eprintln!("{usage}");
             ExitCode::FAILURE

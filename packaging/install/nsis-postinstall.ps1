@@ -29,11 +29,8 @@ $script:LogPath = if ($LogFile) { [IO.Path]::GetFullPath($LogFile) } else { "" }
 $script:InstallDir = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
 $script:BaseName = [IO.Path]::GetFileNameWithoutExtension($AppExe)
 $script:UninstallerName = "$($script:BaseName)-Uninstall.exe"
-$script:AppHome = if ($env:ALEMBIC_HOME) {
-    [IO.Path]::GetFullPath($env:ALEMBIC_HOME)
-} else {
-    Join-Path $env:APPDATA "Alembic"
-}
+# 卸载收据只记录产品默认目录。旧条件分支的 else 会被 PowerShell 5.1 当作 Join-Path 的位置参数。
+$script:AppHome = Join-Path $env:APPDATA "Alembic-Rust"
 $script:LocalAppData = Join-Path $env:LOCALAPPDATA "Alembic"
 $script:UninstallKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$($script:BaseName)"
 $script:AppPathKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\$AppExe"
@@ -84,6 +81,14 @@ function Get-DirectorySize {
 }
 
 function Assert-Runtime {
+    $backend = Join-Path $script:InstallDir "resources\backend"
+    foreach ($name in @("alembic-backend.exe", "rust-notices.txt", "runtimes\win32-x64\installed.json")) {
+        if (-not (Test-Path -LiteralPath (Join-Path $backend $name) -PathType Leaf)) {
+            throw "Missing backend resource: $name"
+        }
+    }
+    $usage = & (Join-Path $backend "alembic-backend.exe") --help
+    if ($LASTEXITCODE -ne 0 -or "$usage" -notmatch "--desktop") { throw "Invalid Rust backend" }
     $runtime = Join-Path $script:InstallDir "resources\backend\runtimes\win32-x64"
     $checks = @(
         @{ Name = "Node"; Exe = (Join-Path $runtime "node\node.exe"); Args = @("--version") },

@@ -159,7 +159,8 @@ function Stop-App {
     $names = @("ALEMBIC", "alembic-backend")
     foreach ($name in $names) {
         $processes = @(Get-Process -Name $name -ErrorAction SilentlyContinue |
-            Where-Object { $_.Id -ne $UninstallerPid })
+            Where-Object { $_.Id -ne $UninstallerPid -and $_.Path -and $_.Path.StartsWith(
+                $script:FullInstallDir.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) })
         foreach ($process in $processes) {
             try { $process.CloseMainWindow() | Out-Null } catch { }
         }
@@ -167,7 +168,8 @@ function Stop-App {
     Start-Sleep -Seconds 2
     foreach ($name in $names) {
         Get-Process -Name $name -ErrorAction SilentlyContinue |
-            Where-Object { $_.Id -ne $UninstallerPid } |
+            Where-Object { $_.Id -ne $UninstallerPid -and $_.Path -and $_.Path.StartsWith(
+                $script:FullInstallDir.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) } |
             ForEach-Object {
                 if ($name -eq "alembic-backend") {
                     & taskkill /PID $_.Id /T /F 2>&1 | Out-Null
@@ -209,9 +211,21 @@ function Remove-Shortcuts {
 
 function Remove-UserData {
     $candidates = New-Object System.Collections.ArrayList
+    # 收据可能来自旧版本或自定义数据路径。只清理当前用户的产品默认目录。
+    $owned = @(
+        (Join-Path $env:APPDATA "Alembic-Rust"),
+        (Join-Path $env:LOCALAPPDATA "Alembic")
+    )
     foreach ($path in @($AppHome, $LocalAppData)) {
         $safe = Get-SafeDirectory $path
-        if ($safe) { [void]$candidates.Add($safe) }
+        if (-not $safe -or $safe -notin $owned) { continue }
+        if (-not (Test-Path -LiteralPath $safe -PathType Container)) { continue }
+        $item = Get-Item -LiteralPath $safe -Force
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            Add-Warning "已保留重解析目录：$safe"
+            continue
+        }
+        [void]$candidates.Add($safe)
     }
     $seen = @{}
     foreach ($path in $candidates) {

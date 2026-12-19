@@ -145,18 +145,27 @@ fn copy(source: &Path, dest: &Path, depth: u32) -> Result<()> {
     }
     Ok(())
 }
-pub fn import(source: &Path) -> Result<()> {
+pub fn check_desktop_home() -> Result<()> {
     if std::env::var_os("ALEMBIC_HOME").is_none_or(|s| s.is_empty()) {
         return Err(invalid());
     }
+    // JS 的字符串比较无法识别指向旧数据目录的联接点，启动前按实际路径再次检查。
+    let target = comparable(&app_home().map_err(|_| invalid())?);
+    let legacy = comparable(&default_home().map_err(|_| invalid())?);
+    if target.starts_with(&legacy) || legacy.starts_with(&target) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+pub fn import(source: &Path) -> Result<()> {
+    check_desktop_home()?;
     let source = source.canonicalize()?;
     let home = app_home().map_err(|_| invalid())?;
     let target = comparable(&home);
-    for p in [&source, &default_home().map_err(|_| invalid())?] {
-        let root = comparable(p);
-        if target.starts_with(&root) || root.starts_with(&target) {
-            return Err(invalid());
-        }
+    let root = comparable(&source);
+    if target.starts_with(&root) || root.starts_with(&target) {
+        return Err(invalid());
     }
     fs::create_dir_all(&home)?;
     if home.canonicalize()? != home || fs::read_dir(&home)?.next().is_some() {

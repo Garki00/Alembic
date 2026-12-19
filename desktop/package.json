@@ -3,7 +3,7 @@
   "productName": "ALEMBIC",
   "version": "0.1.0",
   "private": true,
-  "description": "ALEMBIC desktop shell (Electron + Python sidecar + Vue frontend)",
+  "description": "ALEMBIC desktop shell (Electron + Rust sidecar + Vue frontend)",
   "author": "Garki",
   "license": "MIT",
   "main": "main.js",
@@ -31,6 +31,7 @@
     },
     "files": [
       "main.js",
+      "sidecar.js",
       "preload.js",
       "frontend-server.js",
       "tray-menu.html",
@@ -49,8 +50,16 @@
         "to": "assets/tray.ico"
       },
       {
-        "from": "../dist/alembic-backend",
-        "to": "backend"
+        "from": "../dist/alembic-rust",
+        "to": "backend",
+        "filter": [
+          "alembic-backend.exe",
+          "rust-notices.txt"
+        ]
+      },
+      {
+        "from": "../runtimes/win32-x64",
+        "to": "backend/runtimes/win32-x64"
       },
       {
         "from": "../frontend/dist",

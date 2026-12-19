@@ -48,6 +48,8 @@ To build the NSIS installer from source, run these commands from the repository 
 uv sync
 npm --prefix frontend install
 npm --prefix desktop install
+cargo fetch --manifest-path rust/backend/Cargo.toml --locked
+.\.venv\Scripts\python.exe scripts/provision_runtimes.py
 powershell -ExecutionPolicy Bypass -File packaging\build-release.ps1
 ```
 
@@ -72,7 +74,7 @@ Git status, diff, and commit tools use the same workspace sandbox as terminal co
 
 ## Development and documentation
 
-The [standalone Rust backend](docs/rust-core-migration.md) supports read-only file tools over standard input. The desktop app still runs the Python backend.
+The desktop shell now starts the [Rust backend](docs/rust-core-migration.md) in a separate `%APPDATA%\Alembic-Rust` data directory. The Python CLI and development server retain the legacy directory. See [upgrade and rollback](docs/packaging.md) before migrating.
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p "*_test.py"

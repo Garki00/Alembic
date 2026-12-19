@@ -31,23 +31,35 @@ Var NsisDesktopCheckbox
 Var NsisStartMenuCheckbox
 
 Function AlembicPrepareInstall
-  ; Stop the running app, then replace only an existing ALEMBIC installation.
-  nsExec::Exec 'taskkill /IM "${PRODUCT_FILENAME}.exe" /T /F'
-  Pop $0
-  nsExec::Exec 'taskkill /IM "alembic-backend.exe" /T /F'
-  Pop $0
+  ; Never remove a user-selected directory or kill unrelated sidecars.
+  FindFirst $0 $1 "$INSTDIR\*.*"
+alembic_check_entry:
+  StrCmp $1 "" alembic_empty
+  StrCmp $1 "." alembic_next
+  StrCmp $1 ".." alembic_next
+  FindClose $0
+  Goto alembic_check_existing
+alembic_next:
+  FindNext $0 $1
+  Goto alembic_check_entry
+alembic_empty:
+  FindClose $0
+  Goto alembic_target_ready
+alembic_check_existing:
+  IfFileExists "$INSTDIR\install.json" alembic_check_payload
+  ; 安装后脚本失败时尚未生成收据，只有已解压 Rust 桌面资源的目录才允许重试。
+  IfFileExists "$INSTDIR\resources\app.asar" 0 alembic_target_invalid
+  IfFileExists "$INSTDIR\resources\install\nsis-postinstall.ps1" 0 alembic_target_invalid
+  IfFileExists "$INSTDIR\resources\backend\rust-notices.txt" 0 alembic_target_invalid
+alembic_check_payload:
+  IfFileExists "$INSTDIR\${PRODUCT_FILENAME}.exe" 0 alembic_target_invalid
+  IfFileExists "$INSTDIR\resources\backend\alembic-backend.exe" 0 alembic_target_invalid
+  Goto alembic_target_ready
+alembic_target_invalid:
+  MessageBox MB_OK|MB_ICONSTOP "请选择空目录或已有的 ALEMBIC 安装目录。" /SD IDOK
+  Abort
+alembic_target_ready:
 
-  DeleteRegKey HKLM "${UNINSTALL_REGISTRY_KEY}"
-  !ifdef UNINSTALL_REGISTRY_KEY_2
-    DeleteRegKey HKLM "${UNINSTALL_REGISTRY_KEY_2}"
-  !endif
-  DeleteRegKey HKLM "${INSTALL_REGISTRY_KEY}"
-  DeleteRegKey HKLM "${ALEMBIC_UNINSTALL_KEY}"
-  DeleteRegKey HKLM "${ALEMBIC_INSTALL_KEY}"
-
-  RMDir /r "$INSTDIR"
-  ; Legacy folder produced by earlier development builds.
-  RMDir /r "$PROGRAMFILES64\alembic-desktop"
   CreateDirectory "$INSTDIR"
 FunctionEnd
 
@@ -66,7 +78,7 @@ Function NsisOptionsPageCreate
   CreateFont $1 "Microsoft YaHei UI" "12" "700"
   SendMessage $0 ${WM_SETFONT} $1 1
 
-  ${NSD_CreateLabel} 0 18u 100% 34u "安装器将安装 ALEMBIC 主程序与内置运行时（Node、Python、pnpm）。$\r$\n运行时是必需组件，不能取消安装。"
+  ${NSD_CreateLabel} 0 18u 100% 34u "安装器将安装 ALEMBIC 主程序、Rust 后端与内置运行时（Node、Python、pnpm）。$\r$\n运行时是必需组件，不能取消安装。"
   Pop $0
 
   ${NSD_CreateCheckbox} 0 60u 100% 12u "创建桌面快捷方式"
@@ -81,6 +93,7 @@ Function NsisOptionsPageCreate
 FunctionEnd
 
 Function NsisOptionsPageLeave
+  Call AlembicPrepareInstall
   ${NSD_GetState} $NsisDesktopCheckbox $0
   ${If} $0 == 1
     StrCpy $NsisDesktopShortcutState "1"
@@ -134,7 +147,7 @@ alembic_prepare_done:
     DeleteRegKey HKLM "${UNINSTALL_REGISTRY_KEY_2}"
   !endif
 
-  DetailPrint "配置内置运行时…"
+  DetailPrint "验证 Rust 后端与内置运行时…"
   ; NSIS is a 32-bit process, so "$SYSDIR\WindowsPowerShell" would start the
   ; 32-bit PowerShell and redirect HKLM\SOFTWARE to Wow6432Node. Sysnative
   ; addresses the 64-bit PowerShell from a 32-bit process.
@@ -147,7 +160,7 @@ alembic_powershell_ready:
   Pop $1
   ${If} $0 != 0
     MessageBox MB_ICONSTOP|MB_OK "安装配置失败。$\r$\n$1"
-    RMDir /r "$INSTDIR"
+    ; Preserve existing files for manual recovery on failed upgrades.
     Abort
   ${EndIf}
 !macroend

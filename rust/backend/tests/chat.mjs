@@ -232,7 +232,7 @@ const old=join(memory,'old.json')
 save(old,{session_id:'old',title:'旧会话',workspace_id:'w',messages:[],display_messages:[{type:'human',data:{content:'visible'}}],compaction_log:[{summary:'compressed'}]})
 let child,url
 async function start(appHome=home){
-child=spawn(resolve('rust/backend/target/debug/alembic-backend'+(process.platform==='win32'?'.exe':'')),['--http'],{env:{PATH:'',WINDIR:process.env.WINDIR,SystemDrive:process.env.SystemDrive,ComSpec:process.env.ComSpec,PROCESSOR_ARCHITECTURE:process.env.PROCESSOR_ARCHITECTURE,NUMBER_OF_PROCESSORS:process.env.NUMBER_OF_PROCESSORS,ProgramFiles:process.env.ProgramFiles||'',USERPROFILE:home,HOME:join(root,'user'),APPDATA:join(root,'roaming'),XDG_DATA_HOME:join(root,'roaming'),LOCALAPPDATA:home,ALEMBIC_HOME:appHome,ALEMBIC_TOKEN:'token',WEB_PORT:'0',SystemRoot:process.env.SystemRoot||''},stdio:['ignore','pipe','inherit']})
+child=spawn(resolve(process.env.M3_EXE || 'rust/backend/target/debug/alembic-backend'+(process.platform==='win32'?'.exe':'')),[process.env.M3_EXE?'--desktop':'--http'],{env:{PATH:'',WINDIR:process.env.WINDIR,SystemDrive:process.env.SystemDrive,ComSpec:process.env.ComSpec,PROCESSOR_ARCHITECTURE:process.env.PROCESSOR_ARCHITECTURE,NUMBER_OF_PROCESSORS:process.env.NUMBER_OF_PROCESSORS,ProgramFiles:process.env.ProgramFiles||'',USERPROFILE:home,HOME:join(root,'user'),APPDATA:join(root,'roaming'),XDG_DATA_HOME:join(root,'roaming'),LOCALAPPDATA:home,ALEMBIC_HOME:appHome,ALEMBIC_TOKEN:'token',WEB_PORT:'0',SystemRoot:process.env.SystemRoot||''},stdio:[process.env.M3_EXE?'pipe':'ignore','pipe','inherit']})
  url=String(await Promise.race([once(child.stdout,'data').then(([s])=>s),once(child,'exit').then(()=>{throw Error('startup')})])).trim()+'/api/'
 }
 async function stop(){if(child?.exitCode===null&&child.signalCode===null){child.kill();await once(child,'exit')}}
@@ -247,8 +247,13 @@ const chat=(id,message)=>api('chat',{session_id:id,message,workspace_id:'w'})
 const history=id=>get('sessions/'+id+'/messages')
 try{
  const defaultHome=process.platform==='darwin'?join(root,'user','Library','Application Support','Alembic'):join(root,'roaming','Alembic')
- await start(defaultHome)
- assert.equal((await api('automations')).status,503)
+ if(process.env.M3_EXE){
+   await assert.rejects(start(defaultHome),/startup/)
+   assert.equal(child.exitCode,1)
+ }else{
+   await start(defaultHome)
+   assert.equal((await api('automations')).status,503)
+ }
  assert(!existsSync(join(defaultHome,'data','automations.sqlite3')))
  await stop()
  await start()

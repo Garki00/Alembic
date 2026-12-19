@@ -1,5 +1,31 @@
 use serde_json::{Value, json};
 use std::{fs, process::Command};
+
+#[test]
+fn desktop_rejects_legacy_data_before_listening() {
+    use std::process::Stdio;
+    let root = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    for home in [None, Some(root.path().join("Alembic/data"))] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_alembic-backend"));
+        cmd.env_clear()
+            .env("APPDATA", root.path())
+            .env("XDG_DATA_HOME", root.path())
+            .env("HOME", root.path())
+            .env("WEB_PORT", "0")
+            .env("ALEMBIC_TOKEN", "test")
+            .stdin(Stdio::null())
+            .arg("--desktop");
+        if let Some(path) = home {
+            if cfg!(target_os = "macos") {
+                continue;
+            }
+            cmd.env("ALEMBIC_HOME", path);
+        }
+        let result = cmd.output().unwrap();
+        assert!(!result.status.success());
+        assert!(result.stdout.is_empty());
+    }
+}
 #[test]
 fn import_legacy_copy() {
     let temp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();

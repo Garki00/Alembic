@@ -3,7 +3,7 @@
 ALEMBIC 桌面版由三部分组成：
 
 1. **前端**：`frontend/dist`（Vue + Vite 生产构建）；
-2. **后端 sidecar**：`dist/alembic-backend/`（PyInstaller onedir，内置 Node / Python / pnpm）；
+2. **后端 sidecar**：`dist/alembic-rust/`（Rust EXE 与依赖许可清单，内置命令运行时由 Electron 单独复制）；
 3. **Electron 外壳**：`desktop/`（窗口、静态前端、`/api` 反向代理、sidecar 生命周期）。
 
 安装器使用 **原生 NSIS**（electron-builder 的 assisted installer），界面是标准
@@ -45,7 +45,7 @@ LICENSE
 locales\ / *.dll / *.pak      Electron/Chromium 运行时
 resources\app.asar           Electron 外壳
 resources\frontend\          Vue 构建产物
-resources\backend\           PyInstaller 后端 + runtimes/win32-x64
+resources\backend\           Rust EXE + rust-notices.txt + runtimes/win32-x64
 resources\install\           nsis-postinstall.ps1 / uninstall-worker.ps1
 ```
 
@@ -67,7 +67,14 @@ $env:ELECTRON_BUILDER_BINARIES_MIRROR = "https://npmmirror.com/mirrors/electron-
 $env:npm_config_cache = "$PWD\.tmp\npm-cache"
 ```
 
-构建后端的 Python 需支持 `tkinter`。PyInstaller 会随后端收集 Tcl/Tk，供插件目录和工作区目录选择器使用。
+准备 x64 MSVC Rust 工具链、Visual Studio C++ 构建工具与 Windows SDK。首次构建先执行以下命令。
+
+```powershell
+cargo fetch --manifest-path rust/backend/Cargo.toml --locked
+.\.venv\Scripts\python.exe scripts/provision_runtimes.py
+```
+
+打包时 Cargo 使用 --locked --offline，构建端 Python 只校验运行时。Rust 目录选择使用原生窗口。脚本按 Cargo 依赖树汇总包名、版本、许可声明与可用文本。缺失的许可文本另行核对，清单生成不构成发布许可审核。
 
 后端通过 `scripts/provision_runtimes.py` 下载锁定版本的 Node / Python / pnpm，缓存在
 `.tmp/runtime-downloads`，版本与哈希见 `packaging/runtimes.lock.json` 和
@@ -105,7 +112,7 @@ powershell -ExecutionPolicy Bypass -File packaging\build-release.ps1
 | `-Version 0.2.0` | 覆盖 `release.config.json` 的版本，并同步 `frontend` / `desktop` 的 `package.json`、`package-lock.json` |
 | `-Dev` | 开发版：exe/安装包/安装目录/快捷方式后加 `开发版` |
 | `-SkipFrontend` | 复用已有 `frontend/dist` |
-| `-SkipBackend` | 复用已有 `dist/alembic-backend` |
+| `-SkipBackend` | 复用已有 `dist/alembic-rust` |
 | `-SkipApp` | 复用已有 `desktop/dist/win-unpacked` |
 | `-SkipInstaller` | 只生成应用目录，不生成 NSIS 安装包 |
 | `-Clean` | 删除 `desktop/dist`、`build/release/out`、NSIS 位图和后端构建缓存 |
@@ -160,16 +167,26 @@ powershell -ExecutionPolicy Bypass -File packaging\build-release.ps1 -Dev
 NSIS 负责解压应用文件；随后调用
 [packaging/install/nsis-postinstall.ps1](../packaging/install/nsis-postinstall.ps1)：
 
-1. 校验内置 Node / Python / pnpm 可执行；
+1. 检查 Rust EXE 的 --desktop 入口、依赖清单、运行时收据和 Node / Python / pnpm 版本命令；
 2. 按选项创建公共桌面 / 开始菜单快捷方式；
 3. 复制出 `ALEMBIC-Uninstall.exe`；
 4. 写 `HKLM` 卸载项和 `App Paths`；
 5. 写 `install.json`。
 
-失败时脚本回滚本次创建的快捷方式与注册表项；NSIS 删除不完整的安装目录。
+失败时安装后脚本回滚本次创建的快捷方式与注册表项，保留目录供恢复。先从托盘退出应用，再选择空目录或包含安装收据、主程序、后端的原目录。安装前保留旧版本安装介质。安装器不再按映像名强制结束其他实例。
 
-覆盖安装直接运行新版本安装包。用户数据位于 `%APPDATA%\Alembic`，不在安装目录内，
-升级不会清除；卸载时可选择是否删除。
+若安装时出现 `PositionalParameterNotFound` 且参数是 `else`，请关闭旧安装器，使用修复后的安装包重新选择原安装目录。旧脚本在写入 install.json 前退出。新版允许在同时包含主程序、后端 EXE、app.asar、nsis-postinstall.ps1 和 rust-notices.txt 的未完成安装目录重试。若文件不齐，请选择空目录，无需删除用户数据。
+
+### 旧数据导入和回退
+
+桌面默认写入 `%APPDATA%\Alembic-Rust`。旧版 Python 数据留在 `%APPDATA%\Alembic`。不会自动导入。需要旧历史时，在首次启动新版本前退出旧程序，备份并关闭所有写入者。以下命令在安装目录执行，目标必须为空。已使用新版本时请改用一个全新独立目录，启动时显式指定相同的 ALEMBIC_HOME。
+
+```powershell
+$env:ALEMBIC_HOME = Join-Path $env:APPDATA 'Alembic-Rust'
+.\resources\backend\alembic-backend.exe --import "$env:APPDATA\Alembic"
+```
+
+确认导入成功后，再启动桌面程序。复核工作区绝对路径、模型配置、MCP 和暂停的任务。配置副本包含凭据，按私密数据保管。回退时退出 Rust 版，保留副本，移除当前终端的 ALEMBIC_HOME 覆盖，再从原版本使用原数据。Rust 期间新增的会话不会自动合并。卸载选项只清理当前用户默认 Rust 数据和本地缓存，保留旧版、重解析目录与外部自定义数据。
 
 ### 管理员权限
 
@@ -209,10 +226,10 @@ Windows 不允许删除正在运行的 exe。为了让安装目录在卸载页�
 主程序启动顺序：
 
 1. 创建窗口和标题栏；
-2. 启动 Python sidecar 并取得端口；
-3. **先启动前端静态服务器并加载页面**，不等待后端健康检查；
+2. 用 --desktop 启动 Rust sidecar，从标准输出首行取得 IPv4 回环端口；
+3. 后端与启动页并行启动。前端静态服务器就绪且启动页导航结束后加载主界面，无需等待后端健康检查；
 4. 前端 `/api/bootstrap` 对 502/503/504 做启动期重试，后端就绪后填充数据；
-5. 后端侧 `web.runtime` 采用惰性导入，避免启动时加载 LangChain 运行时；
+5. 退出时关闭父管道和反代，父进程异常退出也会关闭管道，让后端退出；
 6. 启动时关闭 GPU 合成，减少受限环境里的 Chromium GPU 子进程失败。
 
 这些改动不改变功能；后端失败时仍会显示错误页。

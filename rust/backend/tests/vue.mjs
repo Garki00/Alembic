@@ -47,7 +47,34 @@ async function scenario(){
  await fetch('/result',{method:'POST',body:'OK'})
  }catch(e){await fetch('/result',{method:'POST',body:String(e)+' '+text().slice(0,500)})}
 }
-export async function vue(root,api,exe){
+async function onboarding(){
+ const wait=async check=>{
+   for(let i=0;i<120;i++){
+     if(check())return
+     await new Promise(resolve=>setTimeout(resolve,100))
+   }
+   throw Error(String(check))
+ }
+ const find=selector=>document.querySelector('.onboarding '+selector)
+ const fill=(selector,value)=>{
+   const field=find(selector)
+   field.value=value
+   field.dispatchEvent(new Event('input',{bubbles:true}))
+ }
+ try{
+   await wait(()=>find('input[type=password]'))
+   fill('input[type=password]','offline-fixture')
+   find('.provider-models-actions button:last-child').click()
+   await wait(()=>find('.provider-model-row input'))
+   fill('.provider-model-row input','deepseek-chat')
+   find('button.btn-primary').click()
+   await wait(()=>find('button.btn-primary')?.innerText.trim()==='开始使用')
+   find('button.btn-primary').click()
+   await wait(()=>!document.querySelector('.onboarding'))
+   await fetch('/result',{method:'POST',body:'OK'})
+ }catch(e){await fetch('/result',{method:'POST',body:String(e)})}
+}
+export async function vue(root,api,exe,firstRun=false){
  let done
  const result=new Promise(r=>done=r)
  const server=createServer((req,res)=>{
@@ -61,7 +88,7 @@ export async function vue(root,api,exe){
  }
  if(req.url.startsWith('/?')||req.url==='/'){
  res.setHeader('content-type','text/html;charset=utf-8')
- res.end(readFileSync('frontend/dist/index.html','utf8')+'<script>('+scenario.toString()+')()</script>');return
+ res.end(readFileSync('frontend/dist/index.html','utf8')+'<script>('+(firstRun?onboarding:scenario).toString()+')()</script>');return
  }
  if(/^\/assets\/[\w.-]+\.(js|css)$/.test(req.url)){
  res.setHeader('content-type',req.url.endsWith('.js')?'application/javascript':'text/css')

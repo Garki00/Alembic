@@ -318,7 +318,11 @@ async fn save_provider(State(s): State<App>, Json(body): Json<V>) -> Data {
     } else {
         p["api_key"] = json!(key)
     }
-    p["name"] = json!(required(&body["name"])?);
+    // 首次配置与供应商编辑共用可选显示名称，留空时由界面显示供应商模板名称。
+    p["name"] = match body.get("name") {
+        None => json!(""),
+        Some(value) => json!(value.as_str().ok_or(INVALID)?.trim()),
+    };
     p["base_url"] = json!(base);
     p["api_mode"] = json!(string(&body["api_mode"]));
     p["provider"] = json!(string(&body["provider"]));

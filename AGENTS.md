@@ -171,17 +171,17 @@
 
 ## 桌面外壳与打包
 
-桌面版由三部分组成：`frontend/dist`、PyInstaller 后端 `dist/alembic-backend/`（含 `runtimes/win32-x64`）、Electron 外壳 `desktop/`。
+桌面版由三部分组成：`frontend/dist`、Rust 后端 `dist/alembic-rust/`（Electron 另复制 `runtimes/win32-x64`，默认数据根为 `%APPDATA%\Alembic-Rust`）、Electron 外壳 `desktop/`。
 
 - 窗口 `frame: false`，自绘 38px 标题栏（关于 / 最小化 / 最大化还原 / 关闭），应用菜单移除。
 - 托盘：主窗口关闭时隐藏到通知区域；左键唤出，右键打开自绘菜单（打开日志目录 / 退出）。菜单是独立的无边框透明窗口（`desktop/tray-menu.*`），样式复用主界面 token；图标为 `desktop/assets/tray.ico`，打包时经 `extraResources` 放到 `resources/assets/`。
 - `desktop/main.js` 启动后端子进程与静态服务器；`desktop/frontend-server.js` 提供 `frontend/dist` 并把 `/api` 反代到 sidecar，首次 `/?token=` 写入 HttpOnly Cookie。
-- 启动顺序：先建窗口与标题栏 → 启动 sidecar → 先加载页面，不等待健康检查 → 前端对启动期 502/503/504 重试 → 后端惰性导入、关闭 GPU 合成。
+- 启动顺序：先建窗口与标题栏 → 启动 sidecar → 先加载页面，不等待健康检查 → 前端对启动期 502/503/504 重试 → Rust 通过 --desktop 返回回环地址，关闭父管道时退出。
 - 构建入口是 `packaging/build-release.ps1`（`build-release.cmd` 为包装）：同步版本 → 前端构建 → `packaging/build.ps1` 后端 + 运行时 → `electron-builder --dir --win` → 生成 NSIS 位图 → `electron-builder --win nsis --prepackaged` → 复制安装包并写 `release.json`、`SHA256SUMS.txt`。
 - 参数：`-Version`、`-Dev`、`-SkipFrontend`、`-SkipBackend`、`-SkipApp`、`-SkipInstaller`、`-Clean`、`-Plan`。`-Dev` 只在安装包 / exe / 安装目录 / 快捷方式 / 注册表名称后加「开发版」，页面不标注发布通道。
 - 版本与安装元数据集中在 `packaging/release.config.json`；`build-release.ps1` 以它为唯一来源，并校验 `desktop/package.json` 的 `appId`、`executableName` 与之一致。
 - 安装器是 electron-builder 的 NSIS assisted installer（`perMachine`、管理员权限），页面为标准 Modern UI2：安装位置在目录页设置，随后一页选项控制桌面 / 开始菜单快捷方式。自绘安装界面已归档在 `packaging/installer-ui/`，不参与构建。
-- `packaging/nsis/installer.nsh` 负责选项页、静默安装前的准备（停止同名进程、清理旧注册表项）以及调用 `packaging/install/nsis-postinstall.ps1`（校验运行时、写快捷方式 / 卸载项 / `install.json`）。安装失败会回滚本次创建的快捷方式、注册表项与沙盒。
+- `packaging/nsis/installer.nsh` 负责选项页、静默与交互安装前的目录检查（升级前手动退出旧版）以及调用 `packaging/install/nsis-postinstall.ps1`（校验运行时、写快捷方式 / 卸载项 / `install.json`）。安装失败会回滚本次创建的快捷方式、注册表项与沙盒。
 - 卸载由 `desktop/uninstall.html` 经 `packaging/install/uninstall-worker.ps1` 提权执行，可选择删除用户数据。
 - 修改安装内容时同步：`desktop/package.json` 的 `files` / `extraResources`、`build-release.ps1` 的必需文件校验、`packaging/install/nsis-postinstall.ps1` 的运行时校验、`docs/packaging.md`。
 - 当前限制：仅 Windows x64；未签名；无自动更新；安装器与主程序默认请求管理员权限。安装与卸载流程见 [docs/packaging.md](docs/packaging.md)。

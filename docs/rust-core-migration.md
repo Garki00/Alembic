@@ -2,9 +2,9 @@
 
 ## 1. 当前进度与交接
 
-**更新于 2026-12-17 · M1 已通过离线验收 · M2 已通过 Windows x64 离线验收**
+**更新于 2026-12-19 · M1、M2 已通过离线验收 · M3 已生成 Windows x64 测试安装包**
 
-独立 Rust EXE 保留标准输入输出模式，新增 HTTP 与 SSE。现有 Vue 可通过同源代理连接 Rust，使用配置好的 OpenAI Chat Completions 模型对话。正式桌面版和原有 `scripts/dev.ps1` 仍使用 Python。独立 Rust 联调使用 `scripts/dev-rust.ps1`。
+独立 Rust EXE 提供标准输入输出模式、HTTP 与 SSE。当前源码的 Electron 外壳已改用 Rust。原有 `scripts/dev.ps1` 和 CLI 仍使用 Python。独立 Rust 联调使用 `scripts/dev-rust.ps1`。
 
 | 范围 | 状态 | 已有证据或缺口 |
 | --- | --- | --- |
@@ -12,13 +12,13 @@
 | 内置工具 | 39 / 39，已核对注册表并离线回放 | 按第 4 节记录已验证范围。注册数不代表全部行为对齐，Skills 和派生入口另计 |
 | M1 能对话 | 已通过离线验收 | 独立进程、旧数据样本、模拟供应商、Vue 新建与切换、停止、刷新及进程重启 |
 | M2 能工作 | 已通过 Windows x64 离线验收 | 三协议、权限、受限进程、子代理、扩展、自动化、旧数据隔离导入与 Vue 联调，差异见第 4 节 |
-| M3 能发布 | 未开始 | Electron 启动、安装与升级仍走 Python 方案 |
+| M3 能发布 | 进行中 | Rust 桌面启动与 NSIS 构建已接入，干净机安装升级和回退仍待验证 |
 
 本轮通过 43 项默认 Rust 测试、3 项显式启用的 Windows 原生沙盒测试和独立进程 HTTP 回放。39 是当前 `tools.registry.TOOL_SPECS` 展开并去重后的内置工具名数量。它只用于统计工具覆盖率，不代表整体进度。动态插件、MCP 和派生的延迟调用入口单独验收。
 
 **下一次从这里开始**
 
-下一步进入 M3。先用隔离副本验证 Electron 生命周期、安装升级与回退。不要让两套后端共同写入正式数据。
+下一步在可还原的 Windows x64 测试机上完成 M3 安装、升级、卸载和回退演练。不要让两套后端共同写入正式数据。
 
 **目标边界**：最终由 Electron 启动一个独立的 `alembic-backend.exe`。核心后端、内置工具、模型适配、会话、审批、沙盒和存储均由 Rust 实现。保留 Vue 和 Electron。用户工作区内置的 Python、Node.js 命令运行时与后端运行依赖分开管理。
 
@@ -29,7 +29,7 @@
 | `rust/Cargo.toml`、`rust/src/` | Python 使用的旧动态库，已有估算、预算、事件和工具决策代码 | 按模块复用经过验证的算法，移除 C ABI 与宿主依赖后再验收 |
 | `agents/`、`tools/`、`web/` 等 | 当前正式运行的 Python 后端和行为对照 | 保留到对应能力完成验证、正式切换并验证回退 |
 
-旧动态库的测试与性能数据只描述混合架构。独立程序不连接旧进程、不导入旧库，也不会在工具未实现时转发给 Python。当前没有替换 Electron 启动入口、修改安装包或接管用户数据。
+旧动态库的测试与性能数据只描述混合架构。独立程序不连接旧进程、不导入旧库，也不会在工具未实现时转发给 Python。桌面版使用独立目录，不自动接管旧数据。
 
 ## 2. 运行与验收
 
@@ -213,8 +213,30 @@ Remove-Item Env:M1_BROWSER
 ### M3 能发布（P2）
 
 - [ ] 用隔离数据副本验证 Windows x64 上的启动、鉴权、SSE、取消、托盘退出、真实沙盒与旧数据升级。完成干净机器测试和回退演练。
-- [ ] 切换 Electron 启动契约与安装资源，同步 `desktop/package.json`、发布脚本、NSIS、安装后校验、卸载流程和打包文档。任一时刻只有一个后端负责写入。
+- [x] 切换 Electron 启动契约与安装资源，同步 `desktop/package.json`、发布脚本、NSIS、安装后校验、卸载流程和打包文档。任一时刻只有一个后端负责写入。
 - [ ] 验证核心功能不依赖 Python 解释器、旧 DLL、LangChain 或 PyInstaller，核对许可证、冷启动、常驻内存和包体积。保留回退版本，验收后再移除旧入口和依赖。
+
+#### 桌面启动与构建验证
+
+- Electron 使用 `--desktop`、随机 ALEMBIC_TOKEN、WEB_PORT=0 和独立 ALEMBIC_HOME。只接受标准输出首行的 `http://127.0.0.1:<port>`。父进程关闭标准输入管道时后端退出。`--http` 仍可独立运行。
+- 默认写入 `%APPDATA%\Alembic-Rust`。Rust 解析实际路径后拒绝与 Python 默认目录重叠。导入和回退见[打包文档](packaging.md)。发布构建校验打包前后 EXE 哈希，拒绝旧 _internal。构建端 Python 校验命令运行时。
+- 以下回放均使用临时数据。最后一条要求具备运行管理员清单程序的权限。
+
+```powershell
+$env:M3_EXE = "$PWD\desktop\dist\win-unpacked\resources\backend\alembic-backend.exe"
+node rust/backend/tests/desktop.mjs $env:M3_EXE
+node rust/backend/tests/chat.mjs
+Remove-Item Env:M3_EXE
+node rust/backend/tests/electron.mjs
+node rust/backend/tests/electron.mjs desktop/dist/win-unpacked/ALEMBIC.exe
+```
+
+- 设置 M1_BROWSER 为 Chrome 的绝对路径后，desktop.mjs 还会在空数据目录打开 Vue 向导，留空供应商显示名称，手动添加模型并完成两步初始化。离线测试不发起模型请求。
+- 在仓库根目录执行 `$env:M3_SLOW_SPLASH='1'; node rust/backend/tests/electron.mjs` 可模拟后端先就绪的场景。测试将启动页导航延后 1.5 秒，检测重叠加载，并验证主界面鉴权及托盘退出。正常启动和慢启动均已通过。延迟仅在测试中生效。
+- 隔离导入与代理测试在空 PATH 下完成两次启动，至健康检查分别为 845 ms 和 47 ms，bootstrap 后工作集分别为 12.9 和 12.8 MiB。未加载 Python 或旧核心 DLL。没有清空系统缓存，不能推断与 Python 版的性能差异。Rust EXE 约 20.2 MiB，未压缩应用目录约 697 MiB。
+- 本地 Electron 和单独构建的 asInvoker 测试版均已验证页面鉴权、托盘创建与退出函数触发的后端回收。普通进程直接启动带管理员清单的主程序返回 EACCES。正式安装版仍需实测托盘菜单交互和崩溃恢复。
+- 2026-12-19 实测 44 项默认 Rust 测试、8 项打包与卸载测试通过。完整构建生成约 203 MiB 的未签名 NSIS 安装包，补充目录保护后复用前端重新打包。安装包和包内后端的 SHA-256 均与 release.json 匹配。包内 EXE 已通过 chat.mjs 的鉴权、SSE、取消、工具与真实沙盒回放。未执行安装器。
+- 依赖清单随包提供。adobe-cmap-parser、fxhash、mac、match_token、pdf-extract、selectors、type1-encoding-parser 的 crate 根目录缺少单独许可文本，仍需复核。
 
 ## 5. 工程组织与交接规则
 

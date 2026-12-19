@@ -48,6 +48,8 @@ uv sync
 uv sync
 npm --prefix frontend install
 npm --prefix desktop install
+cargo fetch --manifest-path rust/backend/Cargo.toml --locked
+.\.venv\Scripts\python.exe scripts/provision_runtimes.py
 powershell -ExecutionPolicy Bypass -File packaging\build-release.ps1
 ```
 
@@ -72,7 +74,7 @@ Git 状态、差异和提交工具与终端命令共用工作区沙盒。没有�
 
 ## 开发与文档
 
-[独立 Rust 后端](docs/rust-core-migration.md) 已支持通过标准输入调用首批只读文件工具。当前桌面应用仍使用 Python 后端。
+桌面版使用[独立 Rust 后端](docs/rust-core-migration.md)，默认数据目录为 `%APPDATA%\Alembic-Rust`。原 Python CLI 和开发服务器继续使用原目录。首次升级前请阅读[数据迁移和回退步骤](docs/packaging.md)。
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p "*_test.py"

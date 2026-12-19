@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    Build an ALEMBIC Windows release: frontend, Python sidecar, Electron app,
+    Build an ALEMBIC Windows release: frontend, Rust sidecar, Electron app,
     NSIS installer, checksums and release metadata.
 
 .DESCRIPTION
@@ -167,7 +167,7 @@ if ($Plan) {
     Write-Host "  config checks: ok"
     Write-Host "  1. sync package versions"
     if (-not $SkipFrontend) { Write-Host "  2. frontend: npm run build" }
-    if (-not $SkipBackend) { Write-Host "  3. backend: packaging\build.ps1 -Clean:$Clean" }
+    if (-not $SkipBackend) { Write-Host "  3. Rust backend: packaging\build.ps1 -Clean:$Clean" }
     if (-not $SkipApp) { Write-Host "  4. desktop: electron-builder --dir" }
     Write-Host "  5. generate NSIS bitmaps"
     if (-not $SkipInstaller) { Write-Host "  6. desktop: electron-builder --win nsis --prepackaged" }
@@ -221,7 +221,7 @@ Assert-File (Join-Path $frontendDir "dist\index.html") "Run cd frontend && npm r
 # Backend
 # ---------------------------------------------------------------------------
 if (-not $SkipBackend) {
-    Write-Phase "Build Python backend"
+    Write-Phase "Build Rust backend"
     $backendScript = Join-Path $root "packaging\build.ps1"
     Assert-File $backendScript "Missing packaging/build.ps1."
     $backendArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $backendScript)
@@ -231,9 +231,10 @@ if (-not $SkipBackend) {
 } else {
     Write-Phase "Skip backend build"
 }
-$backendExe = Join-Path $root "dist\alembic-backend\alembic-backend.exe"
+$backendExe = Join-Path $root "dist\alembic-rust\alembic-backend.exe"
+Assert-File (Join-Path $root "dist\alembic-rust\rust-notices.txt") "Missing Rust notices."
 Assert-File $backendExe "Run packaging\build.ps1 first."
-Assert-File (Join-Path $root "dist\alembic-backend\runtimes\win32-x64\installed.json") `
+Assert-File (Join-Path $root "runtimes\win32-x64\installed.json") `
     "Run scripts\provision_runtimes.py first."
 
 # ---------------------------------------------------------------------------
@@ -266,6 +267,7 @@ foreach ($relative in @(
     "resources\app.asar",
     "resources\frontend\index.html",
     "resources\backend\alembic-backend.exe",
+    "resources\backend\rust-notices.txt",
     "resources\backend\runtimes\win32-x64\installed.json",
     "resources\install\uninstall-worker.ps1",
     "resources\install\nsis-postinstall.ps1",
@@ -274,6 +276,21 @@ foreach ($relative in @(
     Assert-File (Join-Path $unpacked $relative) "Electron app directory is incomplete."
 }
 
+# 复用未打包目录时也要检查脚本内容，防止修复后仍分发旧版安装脚本。
+foreach ($scriptName in @("nsis-postinstall.ps1", "uninstall-worker.ps1")) {
+    $sourceScript = Join-Path $root "packaging\install\$scriptName"
+    $packedScript = Join-Path $unpacked "resources\install\$scriptName"
+    if ((Get-FileHash -LiteralPath $sourceScript).Hash -ne (Get-FileHash -LiteralPath $packedScript).Hash) {
+        throw "Packaged $scriptName is stale. Rebuild the Electron app."
+    }
+}
+$packedBackend = Join-Path $unpacked "resources\backend\alembic-backend.exe"
+if ((Get-FileHash -LiteralPath $backendExe).Hash -ne (Get-FileHash -LiteralPath $packedBackend).Hash) {
+    throw "Packaged Rust backend is stale. Rebuild the Electron app."
+}
+if (Test-Path -LiteralPath (Join-Path $unpacked "resources\backend\_internal")) {
+    throw "Legacy backend files found in release directory."
+}
 if ($SkipInstaller) {
     Write-Phase "Skip NSIS installer"
     Write-Host "Unpacked application: $unpacked"
@@ -309,13 +326,6 @@ try {
 }
 
 $built = Join-Path $desktopDir "dist\$artifactName"
-if (-not (Test-Path -LiteralPath $built)) {
-    $candidate = Get-ChildItem -LiteralPath (Join-Path $desktopDir "dist") -Filter "*.exe" -File |
-        Where-Object { $_.Name -like "*Setup*" } |
-        Sort-Object LastWriteTime -Descending |
-        Select-Object -First 1
-    if ($candidate) { $built = $candidate.FullName }
-}
 Assert-File $built "NSIS installer was not produced."
 
 if (-not (Test-Path -LiteralPath $outDir)) {
@@ -329,6 +339,8 @@ $size = (Get-Item -LiteralPath $setup).Length
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 
 $release = [ordered]@{
+    backend = "rust"
+    backend_sha256 = (Get-FileHash -LiteralPath $backendExe -Algorithm SHA256).Hash.ToLowerInvariant()
     schema = 2
     product = $product
     app_id = $appId
