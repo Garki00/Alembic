@@ -240,6 +240,7 @@ Assert-File (Join-Path $root "runtimes\win32-x64\installed.json") `
 # ---------------------------------------------------------------------------
 # Electron unpacked app
 # ---------------------------------------------------------------------------
+& (Join-Path $root "scripts\provision-terminal-network.ps1") -Offline
 if (Test-Path -LiteralPath (Join-Path $root "runtimes\win32-x64\gitbash")) {
     & (Join-Path $root "scripts\provision-gitbash.ps1") -Offline
 }
@@ -277,6 +278,15 @@ foreach ($relative in @(
     "resources\assets\tray.ico"
 )) {
     Assert-File (Join-Path $unpacked $relative) "Electron app directory is incomplete."
+}
+
+foreach ($name in @("curl\curl.exe", "curl\COPYING.txt", "pasta", "passt-copyright")) {
+    $relative = "runtimes\win32-x64\network\$name"
+    $packed = Join-Path $unpacked "resources\backend\$relative"
+    Assert-File $packed "Missing terminal network component."
+    if ((Get-FileHash -LiteralPath (Join-Path $root $relative)).Hash -ne (Get-FileHash -LiteralPath $packed).Hash) {
+        throw "Terminal network component differs from verified source: $name"
+    }
 }
 
 foreach ($name in @("bash.exe", "msys-2.0.dll")) {

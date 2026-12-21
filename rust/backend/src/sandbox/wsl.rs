@@ -68,22 +68,29 @@ impl Child for Session {
 }
 
 pub(super) fn spawn(request: Request, system: PathBuf) -> Result<Running> {
-    let root = request
-        .root
-        .to_str()
-        .ok_or_else(unavailable)?
-        .trim_start_matches(r"\\?\");
-    if !root.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-        || !root[1..].starts_with(":\\")
-        || root.len() <= 3
-    {
-        return Err(unavailable());
+    fn linux_path(path: &std::path::Path) -> Result<String> {
+        let root = path
+            .to_str()
+            .ok_or_else(unavailable)?
+            .trim_start_matches(r"\\?\");
+        if !root.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            || !root[1..].starts_with(":\\")
+            || root.len() <= 3
+        {
+            return Err(unavailable());
+        }
+        Ok(format!(
+            "/mnt/{}/{}",
+            root[..1].to_ascii_lowercase(),
+            root[3..].replace('\\', "/")
+        ))
     }
-    let mount = format!(
-        "/mnt/{}/{}",
-        root[..1].to_ascii_lowercase(),
-        root[3..].replace('\\', "/")
-    );
+    let mount = linux_path(&request.root)?;
+    let helper = super::runtimes::network_dir()?
+        .join("pasta")
+        .canonicalize()
+        .map_err(|_| unavailable())?;
+    let pasta = linux_path(&helper)?;
     let cwd = request
         .cwd
         .to_str()
@@ -103,13 +110,11 @@ pub(super) fn spawn(request: Request, system: PathBuf) -> Result<Running> {
             "/usr/bin/env",
             "-i",
             "PATH=/usr/bin:/bin",
-            "/usr/bin/unshare",
-            "-Urmpfinu",
-            "--kill-child",
-            "--mount-proc",
             "/bin/sh",
             "-ceu",
         ])
+        .arg(include_str!("wsl-network.sh").replace("\r\n", "\n"))
+        .args(["bootstrap", &pasta])
         .arg(include_str!("wsl.sh").replace("\r\n", "\n"))
         .args(["sandbox", &mount, &cwd])
         .stdin(Stdio::piped())

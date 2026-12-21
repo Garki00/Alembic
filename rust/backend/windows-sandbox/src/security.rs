@@ -342,6 +342,7 @@ pub fn grant_read(dir: &std::fs::File) -> io::Result<()> {
 pub(super) struct Container {
     pub app: PackageSid,
     pub cap: Local,
+    pub internet: Local,
     pub profile: Profile,
 }
 pub(super) struct PackageSid(pub(super) PSID);
@@ -399,7 +400,14 @@ impl Container {
         let profile = Profile(name);
         let app = PackageSid(raw);
         let cap = identity(root, "3-1024", 8)?;
-        let container = Self { app, cap, profile };
+        // internetClient 只允许公网客户端访问，不授予服务端、专用网络或回环豁免。
+        let internet = sid("S-1-15-3-1")?;
+        let container = Self {
+            app,
+            cap,
+            profile,
+            internet,
+        };
         grant_access(stage, container.app.0, 0x1200a9)?;
 
         Ok(container)
@@ -457,10 +465,22 @@ impl Container {
             if query(token, TokenIsAppContainer)?[0] as u32 != 1 {
                 return Err(invalid());
             }
-            // 容器只允许一个工作区能力，严禁额外网络或文件系统能力。
+            // Windows 可以重排能力。只接受本工作区与 internetClient，拒绝缺失或额外权限。
             let caps = query(token, TokenCapabilities)?;
             let groups = &*caps.as_ptr().cast::<TOKEN_GROUPS>();
-            if groups.GroupCount != 1 || EqualSid(groups.Groups[0].Sid, self.cap.0) == 0 {
+            if groups.GroupCount != 2
+                || std::mem::size_of_val(&caps[..])
+                    < std::mem::offset_of!(TOKEN_GROUPS, Groups)
+                        + 2 * std::mem::size_of::<SID_AND_ATTRIBUTES>()
+            {
+                return Err(invalid());
+            }
+            let grants = std::slice::from_raw_parts(groups.Groups.as_ptr(), 2);
+            if ![self.cap.0, self.internet.0].into_iter().all(|expected| {
+                grants
+                    .iter()
+                    .any(|g| !g.Sid.is_null() && EqualSid(g.Sid, expected) != 0)
+            }) {
                 return Err(invalid());
             }
             let data = query(token, TokenAppContainerSid)?;

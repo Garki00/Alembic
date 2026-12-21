@@ -256,8 +256,8 @@ node rust/backend/tests/electron.mjs desktop/dist/win-unpacked/ALEMBIC.exe
 
 命令和后台任务通过 `terminal` 选择解释器。审批前固定终端，未指定时使用会话请求时的偏好。PowerShell 与 CMD 继续使用低完整性受限令牌。PowerShell 仅对完整匹配的 `wsl --status` 和附带固定退出码回显的查询调用系统状态接口，不放行任意 WSL 参数或追加命令。
 
-Linux Bash 使用 `terminal: "wsl"`。本机验证环境为 WSL2 Ubuntu 24.04、默认非 root 用户、标准 /mnt 盘符映射。依赖可信的默认发行版、用户命名空间、unshare、mount、chroot、setpriv 和 Bash。隔离后仅挂载只读运行库、命令、有限设备、可写工作区和私有临时目录，网络隔离，未挂载宿主盘根目录。含符号链接或多重硬链接的工作区会拒绝启动。初始化失败不回退，状态列表只检测 wsl.exe，实际能力在启动时检查。
+Linux Bash 使用 `terminal: "wsl"`。本机验证环境为 WSL2 Ubuntu 24.04、默认非 root 用户、标准 /mnt 盘符映射。依赖可信的默认发行版、用户命名空间、unshare、mount、chroot、setpriv 和 Bash。隔离后仅挂载只读运行库、命令、有限设备、可写工作区和私有临时目录，独立网络命名空间通过 pasta 访问 IPv4 公网，未挂载宿主盘根目录。含符号链接或多重硬链接的工作区会拒绝启动。初始化失败不回退，状态列表检测 wsl.exe 和网络组件，实际能力在启动时检查。
 
-Git Bash 使用 `terminal: "gitbash"`，依赖 Program Files 下的 Git for Windows 及固定版本的 Bash 和 MSYS。每次任务创建独立 Windows AppContainer 和程序副本，低完整性、移除可移除特权、仅一个工作区能力、只读运行目录、私有 /tmp 和终止进程树的 Job Object。进程在挂起时校验容器身份、完整性和能力，任一失败均拒绝运行。MSYS 需要包身份才能创建信号管道，不能在普通 Windows 终端内嵌套启动。LPAC 实测会阻止 Bash 的 fork，故此处使用标准 AppContainer。Windows 安全策略可能使 MSYS 输出 LSA 查询警告，工具保留原始 stderr。
+Git Bash 使用 `terminal: "gitbash"`，依赖 Program Files 下的 Git for Windows 及固定版本的 Bash 和 MSYS。每次任务创建独立 Windows AppContainer 和程序副本，低完整性、移除可移除特权、仅当前工作区和 internetClient 两个能力、只读运行目录、私有 /tmp 和终止进程树的 Job Object。进程在挂起时校验容器身份、完整性和能力，任一失败均拒绝运行。MSYS 需要包身份才能创建信号管道，不能在普通 Windows 终端内嵌套启动。LPAC 实测会阻止 Bash 的 fork，故此处使用标准 AppContainer。Windows 安全策略可能使 MSYS 输出 LSA 查询警告，工具保留原始 stderr。
 
 在仓库根目录运行 `cargo test --manifest-path rust/backend/Cargo.toml --locked --offline --test terminals -- --ignored --nocapture`，同一测试覆盖四终端、工作区与越界写入、Git Bash 跨工作区拒绝、Git 版本、私有临时目录、WSL 状态及两个 Bash 的取消回收。构建调试版后，设置 M3_TERMINALS=1 再运行 node rust/backend/tests/chat.mjs 可通过本地模型回放验证真实工具调用。

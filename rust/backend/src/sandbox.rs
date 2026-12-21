@@ -227,14 +227,18 @@ pub(crate) fn terminals() -> Value {
     let has_gitbash = gitbash::available();
     #[cfg(not(windows))]
     let has_gitbash = false;
+    #[cfg(windows)]
+    let has_network = runtimes::network_dir().is_ok_and(|dir| dir.join("pasta").is_file());
+    #[cfg(not(windows))]
+    let has_network = false;
     let system = std::env::var_os("SystemRoot").map(|root| PathBuf::from(root).join("System32"));
     let installed =
         |path: &str| cfg!(windows) && system.as_ref().is_some_and(|s| s.join(path).is_file());
     json!([
         {"value":"powershell","label":"PowerShell","available":installed("WindowsPowerShell/v1.0/powershell.exe"),"detail":"Windows 受限令牌"},
         {"value":"cmd","label":"CMD","available":installed("cmd.exe"),"detail":"Windows 受限令牌"},
-        {"value":"gitbash","label":"Git Bash","available":has_gitbash,"detail":"需要 Git for Windows、匹配的 MSYS 运行库和低权限 AppContainer"},
-        {"value":"wsl","label":"WSL","available":installed("wsl.exe"),"detail":"启动时检查默认发行版的用户命名空间及挂载隔离能力"}
+        {"value":"gitbash","label":"Git Bash","available":has_gitbash,"detail":"Git for Windows 和独立 AppContainer，允许公网出站访问"},
+        {"value":"wsl","label":"WSL","available":installed("wsl.exe") && has_network,"detail":"需要 WSL2 和网络组件，使用隔离网络访问公网"}
     ])
 }
 pub(crate) fn status_query(command: &str) -> Option<bool> {

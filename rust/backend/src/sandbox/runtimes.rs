@@ -69,6 +69,53 @@ fn inspect(base: &Path) -> Result<Option<Bundle>> {
     Ok(Some(Bundle(root)))
 }
 #[cfg(windows)]
+pub(super) fn network_dir() -> Result<PathBuf> {
+    let exe = std::env::current_exe().map_err(|_| unavailable())?;
+    let dir = exe
+        .parent()
+        .ok_or_else(unavailable)?
+        .join("runtimes/win32-x64/network");
+    #[cfg(debug_assertions)]
+    if !dir.exists() {
+        return Ok(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../runtimes/win32-x64/network")
+        );
+    }
+    Ok(dir)
+}
+
+#[cfg(windows)]
+pub(super) fn prepend_curl(
+    scratch: &Path,
+    env: &mut BTreeMap<String, String>,
+) -> Result<Option<tempfile::TempDir>> {
+    use sha2::{Digest, Sha256};
+    let dir = network_dir()?.join("curl");
+    if !dir.try_exists().map_err(|_| unavailable())? {
+        return Ok(None);
+    }
+    let bin = dir.join("curl.exe");
+    let bytes = fs::read(&bin).map_err(|_| unavailable())?;
+    if format!("{:x}", Sha256::digest(&bytes))
+        != "5875c4a424f76b9688e9ce54dd07928a775ac7e49f903df5e0c2f552fd85cb31"
+    {
+        return Err(unavailable());
+    }
+    // 受限令牌下系统 curl 的 Schannel 无法取得凭据。使用自带 TLS 库的 curl，仍验证证书。
+    // 安装目录可能拒绝受限进程读取，独立副本仅包含已校验的程序，不修改源 ACL。
+    let stage = tempfile::tempdir_in(scratch).map_err(|_| unavailable())?;
+    fs::write(stage.path().join("curl.exe"), bytes).map_err(|_| unavailable())?;
+    let path = env.entry("PATH".into()).or_default();
+    let first = display(stage.path())?;
+    if path.is_empty() {
+        *path = first.to_string()
+    } else {
+        *path = format!("{first};{path}")
+    };
+    Ok(Some(stage))
+}
+
+#[cfg(windows)]
 pub(crate) fn installed() -> Result<Option<Bundle>> {
     let exe = std::env::current_exe()
         .and_then(fs::canonicalize)

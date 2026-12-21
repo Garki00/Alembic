@@ -132,6 +132,9 @@ impl Sandbox for Windows {
             }
         }
         let mut input = None;
+        let use_curl = request.service.is_none()
+            && !request.git
+            && matches!(request.terminal.as_str(), "cmd" | "powershell");
         let mut service_root = None;
         let temp = tempfile::tempdir_in(&self.scratch).map_err(|_| unavailable())?;
         let mut environment = request.environment;
@@ -195,6 +198,11 @@ impl Sandbox for Windows {
         if let Some(bundle) = super::runtimes::installed()? {
             bundle.prepare(&request.root, &mut environment)?;
         }
+        let curl = if use_curl {
+            super::runtimes::prepend_curl(&self.scratch, &mut environment)?
+        } else {
+            None
+        };
         let env: Vec<_> = environment.into_iter().collect();
         let mut process = Process::start_with_input(
             &request.root,
@@ -230,6 +238,7 @@ impl Sandbox for Windows {
             let _ = err.join();
             drop(service_root);
             drop(msys);
+            drop(curl);
             if temp.close().is_err() {
                 eprintln!("沙盒临时目录清理失败。")
             }

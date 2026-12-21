@@ -90,6 +90,11 @@ function Assert-Runtime {
     $usage = & (Join-Path $backend "alembic-backend.exe") --help
     if ($LASTEXITCODE -ne 0 -or "$usage" -notmatch "--desktop") { throw "Invalid Rust backend" }
     $runtime = Join-Path $script:InstallDir "resources\backend\runtimes\win32-x64"
+    foreach ($name in @("curl\curl.exe", "curl\COPYING.txt", "pasta", "passt-copyright")) {
+        if (-not (Test-Path -LiteralPath (Join-Path $runtime "network\$name") -PathType Leaf)) {
+            throw "Missing terminal network component: $name"
+        }
+    }
     if (Test-Path -LiteralPath (Join-Path $runtime "gitbash")) {
         foreach ($name in @("bash.exe", "msys-2.0.dll")) {
             if (-not (Test-Path -LiteralPath (Join-Path $runtime "gitbash\$name") -PathType Leaf)) {

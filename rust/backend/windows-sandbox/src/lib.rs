@@ -194,14 +194,16 @@ impl Process {
                 null_mut(),
                 null_mut(),
             ))?;
-            let mut cap = SID_AND_ATTRIBUTES::default();
+            let mut grants = [SID_AND_ATTRIBUTES::default(); 2];
             let mut caps = SECURITY_CAPABILITIES::default();
             if let Some(c) = &container {
-                cap.Sid = c.cap.0;
-                cap.Attributes = 4;
+                for (grant, sid) in grants.iter_mut().zip([c.cap.0, c.internet.0]) {
+                    grant.Sid = sid;
+                    grant.Attributes = 4;
+                }
                 caps.AppContainerSid = c.app.0;
-                caps.Capabilities = &mut cap;
-                caps.CapabilityCount = 1;
+                caps.Capabilities = grants.as_mut_ptr();
+                caps.CapabilityCount = grants.len() as u32;
                 ok(UpdateProcThreadAttribute(
                     ptr,
                     0,
