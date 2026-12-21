@@ -1,10 +1,6 @@
 use super::*;
 use alembic_windows_sandbox::Process;
-use std::{
-    io::{PipeReader, Read},
-    sync::Arc,
-    time::Duration,
-};
+use std::{io::Read, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 pub struct Windows {
     scratch: PathBuf,
@@ -98,8 +94,10 @@ impl Windows {
         self.spawn(request)
     }
 }
+#[path = "wsl.rs"]
+mod wsl;
 fn pump(
-    mut stream: PipeReader,
+    mut stream: impl Read + Send + 'static,
     tx: mpsc::Sender<Output>,
     output: fn(Vec<u8>) -> Output,
 ) -> std::thread::JoinHandle<()> {
@@ -119,8 +117,25 @@ impl Sandbox for Windows {
         }
         let system =
             PathBuf::from(std::env::var_os("SystemRoot").ok_or_else(unavailable)?).join("System32");
+        if request.service.is_none() && !request.git {
+            if let Some(echo) = status_query(&request.command) {
+                if request.terminal != "powershell" {
+                    return Err(ToolError::new(
+                        "command_blocked",
+                        "Use PowerShell for the WSL status query.",
+                    ));
+                }
+                return wsl::status(system, echo);
+            }
+            if request.terminal == "wsl" {
+                return wsl::spawn(request, system);
+            }
+        }
         let mut input = None;
         let mut service_root = None;
+        let temp = tempfile::tempdir_in(&self.scratch).map_err(|_| unavailable())?;
+        let mut environment = request.environment;
+        let mut msys = None;
         let (exe, args) = if let Some((exe, reader, root)) = request.service {
             input = Some(reader);
             service_root = Some(root);
@@ -133,6 +148,23 @@ impl Sandbox for Windows {
             )
         } else {
             match request.terminal.as_str() {
+                "gitbash" => {
+                    let (instance, exe) =
+                        gitbash::prepare(&self.scratch, temp.path(), &mut environment).map_err(
+                            |e| {
+                                eprintln!("Git Bash 隔离初始化失败：{e}");
+                                unavailable()
+                            },
+                        )?;
+                    msys = Some(instance);
+                    let (reader, mut writer) = std::io::pipe().map_err(|_| unavailable())?;
+                    input = Some(reader);
+                    std::thread::spawn(move || {
+                        use std::io::Write;
+                        let _ = writeln!(writer, "{}", request.command);
+                    });
+                    (exe, "--noprofile --norc -s".into())
+                }
                 "cmd" => (
                     system.join("cmd.exe"),
                     format!("/d /s /c \"{}\"", request.command),
@@ -160,8 +192,6 @@ impl Sandbox for Windows {
                 }
             }
         };
-        let temp = tempfile::tempdir_in(&self.scratch).map_err(|_| unavailable())?;
-        let mut environment = request.environment;
         if let Some(bundle) = super::runtimes::installed()? {
             bundle.prepare(&request.root, &mut environment)?;
         }
@@ -174,6 +204,7 @@ impl Sandbox for Windows {
             &args,
             &env,
             input,
+            msys.as_ref().map(|stage| stage.path()),
         )
         .map_err(|e| {
             eprintln!("启动受限进程失败：{e}");
@@ -198,6 +229,7 @@ impl Sandbox for Windows {
             let _ = out.join();
             let _ = err.join();
             drop(service_root);
+            drop(msys);
             if temp.close().is_err() {
                 eprintln!("沙盒临时目录清理失败。")
             }
@@ -225,11 +257,13 @@ pub(crate) async fn run_command(
         string(&args["command"]),
         vars.iter().map(|(k, v)| (k.as_str(), v.as_str())),
     )?;
-    let prefs = s.db.config("preferences").map_err(|_| unavailable())?;
-    let terminal = match string(&args["terminal"]) {
-        "" => prefs.value["terminal"].as_str().unwrap_or("powershell"),
-        v => v,
-    };
+    let terminal = string(&args["terminal"]);
+    if terminal == "gitbash" && !gitbash::available() {
+        return Err(ToolError::new(
+            "terminal_unavailable",
+            "Git Bash requires Git for Windows and the verified AppContainer runtime.",
+        ));
+    }
     let timeout = match args
         .get("timeout")
         .map(|v| v.as_u64().unwrap_or(u64::MAX))

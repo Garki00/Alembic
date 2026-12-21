@@ -392,7 +392,7 @@ impl Store {
         out["active_workspace_id"] = json!(string(&w["active_id"]));
         out["preferences"] = prefs;
         out["tools"] = json!(tools);
-        out["terminals"] = json!([]);
+        out["terminals"] = crate::sandbox::terminals();
         out["sandbox"] = sandbox_status();
         out["sessions"] = json!(self.sessions(None)?);
         Ok(out)

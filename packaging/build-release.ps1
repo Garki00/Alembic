@@ -240,6 +240,9 @@ Assert-File (Join-Path $root "runtimes\win32-x64\installed.json") `
 # ---------------------------------------------------------------------------
 # Electron unpacked app
 # ---------------------------------------------------------------------------
+if (Test-Path -LiteralPath (Join-Path $root "runtimes\win32-x64\gitbash")) {
+    & (Join-Path $root "scripts\provision-gitbash.ps1") -Offline
+}
 if (-not $SkipApp) {
     Write-Phase "Build Electron app directory"
     $npm = Get-CheckedCommand "npm"
@@ -274,6 +277,19 @@ foreach ($relative in @(
     "resources\assets\tray.ico"
 )) {
     Assert-File (Join-Path $unpacked $relative) "Electron app directory is incomplete."
+}
+
+foreach ($name in @("bash.exe", "msys-2.0.dll")) {
+    $relative = "runtimes\win32-x64\gitbash\$name"
+    $source = Join-Path $root $relative
+    $packed = Join-Path $unpacked "resources\backend\$relative"
+    if ((Test-Path -LiteralPath $source) -or (Test-Path -LiteralPath $packed)) {
+        Assert-File $source "Missing Git Bash runtime."
+        Assert-File $packed "Missing packaged Git Bash runtime."
+        if ((Get-FileHash -LiteralPath $source).Hash -ne (Get-FileHash -LiteralPath $packed).Hash) {
+            throw "Git Bash runtime differs from verified source: $name"
+        }
+    }
 }
 
 # 复用未打包目录时也要检查脚本内容，防止修复后仍分发旧版安装脚本。

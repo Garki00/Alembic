@@ -43,3 +43,9 @@ When a command tool (`run_command` or `start_process`) is available, the system 
 The native smoke test empties the host PATH, runs all three executables, creates a virtual environment with pip, imports standard-library extension modules, and runs a pnpm package script that verifies its Node executable location. On other platforms or without a provisioned bundle, the native execution test is skipped explicitly. Native Windows executables are not Linux interpreters inside WSL; this bundle targets the native Windows terminals.
 
 Validation on 2026-11-20 also exercised the bundled runtimes through `tools.shell` with an empty host PATH: Node and Python versions, creation of a workspace venv and its pip, and pnpm all completed with exit code 0. The copied PyInstaller distribution bundle passed the same empty-PATH executable/venv/pnpm script smoke test.
+
+## Git Bash 可选组件
+
+先准备常规运行时，再在仓库根目录执行 .\scripts\provision-gitbash.ps1。脚本按 Git 对象 ID 获取 [Git for Windows SDK](https://github.com/git-for-windows/git-sdk-64/tree/main/usr/bin) 的 bash.exe、msys-2.0.dll，并验证 SHA-256。加 -Offline 可只做校验。文件存放在 runtimes/win32-x64/gitbash，不写入系统 Git 安装目录。分发时应同时准备对应的开源许可和源码。Electron 已复制整个 win32-x64 目录。独立 Release 版在后端可执行文件旁查找同名 runtimes 目录，Debug 版还支持仓库根目录。
+
+目标机需要在 Program Files 下安装 Git for Windows，且系统允许创建 AppContainer。缺少组件或启动校验失败会拒绝执行。选用 gitbash 时直接传 Bash 命令，无需通过 PowerShell 调用 bash.exe。命令在临时程序副本中执行，仍以工作区为当前目录。每个任务都需额外磁盘空间，大小约为本机 Git 的 usr/bin 目录。

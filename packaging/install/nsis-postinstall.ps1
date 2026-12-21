@@ -90,6 +90,13 @@ function Assert-Runtime {
     $usage = & (Join-Path $backend "alembic-backend.exe") --help
     if ($LASTEXITCODE -ne 0 -or "$usage" -notmatch "--desktop") { throw "Invalid Rust backend" }
     $runtime = Join-Path $script:InstallDir "resources\backend\runtimes\win32-x64"
+    if (Test-Path -LiteralPath (Join-Path $runtime "gitbash")) {
+        foreach ($name in @("bash.exe", "msys-2.0.dll")) {
+            if (-not (Test-Path -LiteralPath (Join-Path $runtime "gitbash\$name") -PathType Leaf)) {
+                throw "Missing bundled Git Bash resource: $name"
+            }
+        }
+    }
     $checks = @(
         @{ Name = "Node"; Exe = (Join-Path $runtime "node\node.exe"); Args = @("--version") },
         @{ Name = "Python"; Exe = (Join-Path $runtime "python\python.exe"); Args = @("--version") },

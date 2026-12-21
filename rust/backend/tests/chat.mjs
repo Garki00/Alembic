@@ -556,6 +556,12 @@ try{
  if(process.platform==='win32'){
   assert(sandbox.ready)
   const exercise=async(name,args)=>{const reply=await api('chat',{session_id:id,permission_mode:'yolo',workspace_id:'w',message:'exercise:'+JSON.stringify([name,args])});const output=await reply.text();assert.match(output,/event: done/);return output}
+  if(process.env.M3_TERMINALS==="1"){
+   for(const terminal of ["gitbash","wsl"]){
+    const result=await exercise("run_command",{terminal,command:"echo shell | cat && echo tested-$(echo 43)"})
+    assert.match(result,/tested-43/,terminal+" "+result)
+   }
+  }
   for(const name of ['fetch_url','download_file'])assert.match(await exercise(name,{url:'http://127.0.0.1/test'}),/invalid_url/)
   assert.match(await exercise('web_search',{query:''}),/bad_arguments/)
   assert.match(await exercise('get_weather',{city:'Shanghai'}),/missing_config/)

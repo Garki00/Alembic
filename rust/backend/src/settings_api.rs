@@ -118,6 +118,9 @@ async fn preferences(State(s): State<App>, Json(body): Json<V>) -> Data {
     let current = s.db.bootstrap()?;
     for (k, v) in body.as_object().ok_or(INVALID)? {
         let default = current["preferences"].get(k).ok_or(INVALID)?;
+        if k == "terminal" && !crate::sandbox::TERMINALS.contains(&string(v)) {
+            return Err(INVALID);
+        }
         if v.is_null() || std::mem::discriminant(default) != std::mem::discriminant(v) {
             return Err(INVALID);
         }

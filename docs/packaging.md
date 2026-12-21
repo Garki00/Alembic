@@ -72,6 +72,8 @@ $env:npm_config_cache = "$PWD\.tmp\npm-cache"
 ```powershell
 cargo fetch --manifest-path rust/backend/Cargo.toml --locked
 .\.venv\Scripts\python.exe scripts/provision_runtimes.py
+.\scripts\provision-gitbash.ps1
+.\scripts\provision-gitbash.ps1 -Offline
 ```
 
 打包时 Cargo 使用 --locked --offline，构建端 Python 只校验运行时。Rust 目录选择使用原生窗口。脚本按 Cargo 依赖树汇总包名、版本、许可声明与可用文本。缺失的许可文本另行核对，清单生成不构成发布许可审核。
@@ -79,6 +81,8 @@ cargo fetch --manifest-path rust/backend/Cargo.toml --locked
 后端通过 `scripts/provision_runtimes.py` 下载锁定版本的 Node / Python / pnpm，缓存在
 `.tmp/runtime-downloads`，版本与哈希见 `packaging/runtimes.lock.json` 和
 [runtimes.md](runtimes.md)。
+
+Git Bash 为可选组件。准备好 runtimes/win32-x64/gitbash 后，发布脚本会校验文件哈希及打包前后一致性，安装时检查两个文件是否齐全。目标机还需已安装 Git for Windows。没有准备该目录时其他终端照常打包。
 
 安装器位图由 `packaging/tools/make-nsis-assets.ps1` 用 `System.Drawing` 生成，不需要
 C++ 工具链。自绘安装界面（`packaging/installer-ui/`）已归档，不参与构建；构建脚本不

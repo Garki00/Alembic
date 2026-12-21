@@ -1,4 +1,6 @@
 pub(crate) mod git;
+#[cfg(windows)]
+mod gitbash;
 #[cfg(any(test, windows))]
 pub(crate) mod runtimes;
 use crate::{Result, ToolError, Workspace};
@@ -219,6 +221,29 @@ pub(crate) fn elevated(command: &str) -> Option<(&'static str, &'static str)> {
         .find(|(re, _, _)| re.is_match(command))
         .map(|(_, id, reason)| (*id, *reason))
 }
+pub(crate) const TERMINALS: [&str; 4] = ["powershell", "cmd", "gitbash", "wsl"];
+pub(crate) fn terminals() -> Value {
+    #[cfg(windows)]
+    let has_gitbash = gitbash::available();
+    #[cfg(not(windows))]
+    let has_gitbash = false;
+    let system = std::env::var_os("SystemRoot").map(|root| PathBuf::from(root).join("System32"));
+    let installed =
+        |path: &str| cfg!(windows) && system.as_ref().is_some_and(|s| s.join(path).is_file());
+    json!([
+        {"value":"powershell","label":"PowerShell","available":installed("WindowsPowerShell/v1.0/powershell.exe"),"detail":"Windows 受限令牌"},
+        {"value":"cmd","label":"CMD","available":installed("cmd.exe"),"detail":"Windows 受限令牌"},
+        {"value":"gitbash","label":"Git Bash","available":has_gitbash,"detail":"需要 Git for Windows、匹配的 MSYS 运行库和低权限 AppContainer"},
+        {"value":"wsl","label":"WSL","available":installed("wsl.exe"),"detail":"启动时检查默认发行版的用户命名空间及挂载隔离能力"}
+    ])
+}
+pub(crate) fn status_query(command: &str) -> Option<bool> {
+    match command {
+        "wsl --status" => Some(false),
+        r#"wsl --status; echo "---exit:$LASTEXITCODE---""# => Some(true),
+        _ => None,
+    }
+}
 pub fn validate(command: &str) -> Result<()> {
     use std::sync::LazyLock;
     static DENIED: LazyLock<regex::Regex> = LazyLock::new(|| {
@@ -231,7 +256,7 @@ pub fn validate(command: &str) -> Result<()> {
     if command.trim().is_empty()
         || command.len() > 16384
         || command.contains(['\0', '\r', '\n'])
-        || DENIED.is_match(command)
+        || (DENIED.is_match(command) && status_query(command).is_none())
     {
         return Err(ToolError::new(
             "command_blocked",

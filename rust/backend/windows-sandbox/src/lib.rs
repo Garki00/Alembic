@@ -63,6 +63,7 @@ pub struct Process {
     job: OwnedHandle,
     process: OwnedHandle,
     streams: Option<(PipeReader, PipeReader)>,
+    _profile: Option<security::Profile>,
 }
 impl Process {
     pub fn start(
@@ -73,7 +74,7 @@ impl Process {
         args: &str,
         env: &[(String, String)],
     ) -> io::Result<Self> {
-        Self::start_with_input(root, cwd, temp, exe, args, env, None)
+        Self::start_with_input(root, cwd, temp, exe, args, env, None, None)
     }
     pub fn start_with_input(
         root: &Path,
@@ -83,6 +84,7 @@ impl Process {
         args: &str,
         env: &[(String, String)],
         input: Option<io::PipeReader>,
+        git_stage: Option<&Path>,
     ) -> io::Result<Self> {
         let root = root.canonicalize()?;
         let cwd = cwd.canonicalize()?;
@@ -133,7 +135,23 @@ impl Process {
             environment.extend(wide(format!("{k}={v}"))?);
         }
         environment.push(0);
-        let token = security::restricted(&root, &temp, true)?;
+        // 仅显式指定的独立 MSYS 副本使用容器，其他工具不能用文件名切换沙盒。
+        let container = if let Some(stage) = git_stage {
+            let stage = stage.canonicalize()?;
+            if stage.parent() != temp.parent()
+                || stage == temp
+                || root.starts_with(&stage)
+                || stage.starts_with(&root)
+                || exe != stage.join("usr/bin/bash.exe")
+            {
+                return Err(invalid());
+            }
+            Some(security::Container::new(&root, &temp, &stage)?)
+        } else {
+            None
+        };
+        let count = if container.is_some() { 2 } else { 1 };
+        let token = security::restricted(&root, &temp, true, container.as_ref())?;
         let stdin: Box<dyn AsRawHandle> = match input {
             Some(reader) => Box::new(reader),
             None => Box::new(File::open("NUL")?),
@@ -159,13 +177,13 @@ impl Process {
             let streams = [duplicate(&*stdin)?, duplicate(&out)?, duplicate(&err)?];
             let handles = streams.each_ref().map(|f| f.as_raw_handle());
             let mut bytes = 0;
-            InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut bytes);
+            InitializeProcThreadAttributeList(null_mut(), count, 0, &mut bytes);
             if bytes == 0 {
                 return Err(io::Error::last_os_error());
             }
             let mut storage = vec![0usize; bytes.div_ceil(size_of::<usize>())];
             let ptr = storage.as_mut_ptr().cast();
-            ok(InitializeProcThreadAttributeList(ptr, 1, 0, &mut bytes))?;
+            ok(InitializeProcThreadAttributeList(ptr, count, 0, &mut bytes))?;
             let _attrs = Attributes(storage);
             ok(UpdateProcThreadAttribute(
                 ptr,
@@ -176,6 +194,24 @@ impl Process {
                 null_mut(),
                 null_mut(),
             ))?;
+            let mut cap = SID_AND_ATTRIBUTES::default();
+            let mut caps = SECURITY_CAPABILITIES::default();
+            if let Some(c) = &container {
+                cap.Sid = c.cap.0;
+                cap.Attributes = 4;
+                caps.AppContainerSid = c.app.0;
+                caps.Capabilities = &mut cap;
+                caps.CapabilityCount = 1;
+                ok(UpdateProcThreadAttribute(
+                    ptr,
+                    0,
+                    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES as usize,
+                    (&raw const caps).cast(),
+                    size_of_val(&caps),
+                    null_mut(),
+                    null_mut(),
+                ))?;
+            }
             let mut si = STARTUPINFOEXW::default();
             si.StartupInfo.cb = size_of_val(&si) as _;
             si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -217,10 +253,14 @@ impl Process {
                 TerminateProcess(pi.hProcess, 1);
                 return Err(error);
             }
+            if let Some(c) = &container {
+                c.verify(pi.hProcess)?;
+            }
             if ResumeThread(pi.hThread) == u32::MAX {
                 return Err(io::Error::last_os_error());
             }
             Ok(Self {
+                _profile: container.map(|c| c.profile),
                 job,
                 process,
                 streams: Some((stdout, stderr)),
@@ -273,5 +313,11 @@ fn at(err: io::Error) -> io::Error {
     io::Error::new(err.kind(), format!("{}:{} {err}", line.file(), line.line()))
 }
 pub fn available() -> bool {
-    security::restricted(Path::new("workspace-probe"), Path::new("temp-probe"), false).is_ok()
+    security::restricted(
+        Path::new("workspace-probe"),
+        Path::new("temp-probe"),
+        false,
+        None,
+    )
+    .is_ok()
 }

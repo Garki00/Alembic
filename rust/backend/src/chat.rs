@@ -571,6 +571,22 @@ impl Turn {
                 return Err(denied());
             }
         }
+        // 审批键与执行必须使用同一终端，等待审批时偏好可能被修改。
+        let mut args = args;
+        if command && !git && !grant && args.get("terminal").is_none() {
+            let prefs = s.db.config("preferences").map_err(|_| denied())?;
+            args["terminal"] = json!(prefs.value["terminal"].as_str().unwrap_or("powershell"));
+        }
+        if command
+            && !git
+            && !grant
+            && !crate::sandbox::TERMINALS.contains(&string(&args["terminal"]))
+        {
+            return Err(ToolError::new(
+                "terminal_unavailable",
+                "Unsupported terminal.",
+            ));
+        }
         let process = tool["process"] == true;
         let net = if tool["network"] == true {
             Some(tools::network::Plan::new(
@@ -707,7 +723,7 @@ impl Turn {
         }
         if effective != Decision::Allow {
             let mut approval = json!({"tool":name,"risk":if command{"exec"}else if read{"read"}else{"write"},
-                "target":subjects.join(" → "),"summary":if grant{"将持久授予当前用户对此目录及其子项的读取和执行权限，每次调用都需确认".to_string()}else if command{"将在受限令牌下执行并为工作区设置写入权限和低完整性标签".to_string()}else{format!("请求执行 {name}")},
+                "target":subjects.join(" → "),"summary":if grant{"将持久授予当前用户对此目录及其子项的读取和执行权限，每次调用都需确认".to_string()}else if command && !git && crate::sandbox::status_query(string(&args["command"])).is_some(){"仅查询系统 WSL 状态".to_string()}else if command && !git && args["terminal"]=="wsl"{"将在 WSL 隔离环境中执行，仅工作区和私有临时目录可写".to_string()}else if command{"将在受限令牌下执行并为工作区设置写入权限和低完整性标签".to_string()}else{format!("请求执行 {name}")},
                 "preview":args.to_string(),"session_id":owner});
             if command
                 && let Some((rule, reason)) = crate::sandbox::elevated(string(&args["command"]))

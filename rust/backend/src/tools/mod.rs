@@ -225,7 +225,7 @@ pub(crate) fn http_catalog() -> Value {
         .for_each(|t| t["defer"] = json!(true));
     result.as_array_mut().unwrap().extend(network::catalog());
     #[cfg(windows)]
- result.as_array_mut().unwrap().push(json!({"name":"run_command","description":"Run a single command in the Windows workspace sandbox. Writes are restricted to this workspace and a private temporary directory.","read_only":false,"exec":true,"input_schema":{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"cwd":{"type":"string"},"terminal":{"enum":["powershell","cmd"]},"timeout":{"type":"integer","minimum":0,"maximum":600},"description":{"type":"string"}}}}));
+ result.as_array_mut().unwrap().push(json!({"name":"run_command","description":"Run one sandboxed command. Select terminal directly. For Linux Bash use wsl, never nest wsl.exe or bash.exe in PowerShell. Git Bash requires a compatible restricted runtime. Writes are restricted to this workspace and a private temporary directory.","read_only":false,"exec":true,"input_schema":{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"cwd":{"type":"string"},"terminal":{"enum":crate::sandbox::TERMINALS},"timeout":{"type":"integer","minimum":0,"maximum":600},"description":{"type":"string"}}}}));
     #[cfg(windows)]
     {
         let mut start = result.as_array().unwrap().last().unwrap().clone();

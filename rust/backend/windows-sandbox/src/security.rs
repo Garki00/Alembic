@@ -2,7 +2,7 @@ use super::*;
 use sha2::{Digest, Sha256};
 use windows_sys::Win32::Security::Authorization::*;
 
-struct Local(*mut std::ffi::c_void);
+pub(super) struct Local(pub(super) *mut std::ffi::c_void);
 impl Drop for Local {
     fn drop(&mut self) {
         // SAFETY: Calls producing Local transfer ownership of one LocalAlloc buffer.
@@ -20,6 +20,9 @@ fn sid(value: &str) -> io::Result<Local> {
     Ok(Local(ptr))
 }
 fn capability(path: &Path, temp: bool) -> io::Result<Local> {
+    sid(&capability_name(path, temp)?)
+}
+fn capability_name(path: &Path, temp: bool) -> io::Result<String> {
     let canonical = path
         .to_str()
         .ok_or_else(invalid)?
@@ -31,7 +34,7 @@ fn capability(path: &Path, temp: bool) -> io::Result<Local> {
         canonical
     });
     let word = |i: usize| u32::from_le_bytes(hash[i..i + 4].try_into().unwrap());
-    sid(&format!(
+    Ok(format!(
         "S-1-5-21-{}-{}-{}-{}",
         word(0),
         word(4),
@@ -154,7 +157,10 @@ fn query(token: HANDLE, kind: TOKEN_INFORMATION_CLASS) -> io::Result<Vec<usize>>
     unsafe {
         GetTokenInformation(token, kind, null_mut(), 0, &mut len);
         if len == 0 {
-            return Err(io::Error::last_os_error());
+            return Err(io::Error::other(format!(
+                "查询令牌 {kind} 失败 {}",
+                io::Error::last_os_error()
+            )));
         }
         let mut data = vec![0usize; (len as usize).div_ceil(size_of::<usize>())];
         ok(GetTokenInformation(
@@ -167,7 +173,12 @@ fn query(token: HANDLE, kind: TOKEN_INFORMATION_CLASS) -> io::Result<Vec<usize>>
         Ok(data)
     }
 }
-pub(super) fn restricted(root: &Path, temp: &Path, prepare: bool) -> io::Result<OwnedHandle> {
+pub(super) fn restricted(
+    root: &Path,
+    temp: &Path,
+    prepare: bool,
+    container: Option<&Container>,
+) -> io::Result<OwnedHandle> {
     let everyone = sid("S-1-1-0")?;
     let low = sid("S-1-16-4096")?;
     let workspace = capability(root, false)?;
@@ -189,21 +200,38 @@ pub(super) fn restricted(root: &Path, temp: &Path, prepare: bool) -> io::Result<
         }
         let user = query(parent, TokenUser)?;
         let current = (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
-        let ids = [everyone.0, workspace.0, private.0, group.Groups[0].Sid];
-        let restrict = ids.map(|sid| SID_AND_ATTRIBUTES {
-            Sid: sid,
-            Attributes: 0,
-        });
+        // MSYS 信号管道仅授予包身份。容器进程用 Windows 包及能力检查限制读写，
+        // 挂起时再核实实际令牌。普通进程继续使用 WRITE_RESTRICTED。
+        let mut ids = vec![everyone.0, workspace.0, private.0, group.Groups[0].Sid];
+        if container.is_some() {
+            ids.clear();
+        }
+
+        let restrict: Vec<_> = ids
+            .into_iter()
+            .map(|sid| SID_AND_ATTRIBUTES {
+                Sid: sid,
+                Attributes: 0,
+            })
+            .collect();
         let mut output = null_mut();
         ok(CreateRestrictedToken(
             parent,
-            WRITE_RESTRICTED | DISABLE_MAX_PRIVILEGE,
+            if container.is_some() {
+                DISABLE_MAX_PRIVILEGE
+            } else {
+                WRITE_RESTRICTED | DISABLE_MAX_PRIVILEGE
+            },
             0,
             null(),
             0,
             null(),
             restrict.len() as _,
-            restrict.as_ptr(),
+            if restrict.is_empty() {
+                null()
+            } else {
+                restrict.as_ptr()
+            },
             &mut output,
         ))?;
         let token = owned(output)?;
@@ -224,7 +252,7 @@ pub(super) fn restricted(root: &Path, temp: &Path, prepare: bool) -> io::Result<
             (*data.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid,
             low.0,
         ) == 0
-            || IsTokenRestricted(output) == 0
+            || (container.is_none() && IsTokenRestricted(output) == 0)
         {
             return Err(invalid());
         }
@@ -248,6 +276,10 @@ pub(super) fn restricted(root: &Path, temp: &Path, prepare: bool) -> io::Result<
         if prepare {
             grant(temp, &private, &everyone, &low, current)?;
             grant(root, &workspace, &everyone, &low, current)?;
+            if let Some(c) = container {
+                grant_access(root, c.cap.0, 0x1301bf)?;
+                grant_access(temp, c.app.0, 0x1301bf)?;
+            }
         }
         Ok(token)
     }
@@ -304,5 +336,147 @@ pub fn grant_read(dir: &std::fs::File) -> io::Result<()> {
             rights.0.cast(),
             null(),
         ))
+    }
+}
+
+pub(super) struct Container {
+    pub app: PackageSid,
+    pub cap: Local,
+    pub profile: Profile,
+}
+pub(super) struct PackageSid(pub(super) PSID);
+impl Drop for PackageSid {
+    fn drop(&mut self) {
+        // SAFETY: CreateAppContainerProfile 分配的包 SID 仅释放一次。
+        unsafe {
+            FreeSid(self.0);
+        }
+    }
+}
+pub(super) struct Profile(Vec<u16>);
+impl Drop for Profile {
+    fn drop(&mut self) {
+        // SAFETY: 仅清理本次成功创建的临时配置，名称以 NUL 结尾。
+        if unsafe { Isolation::DeleteAppContainerProfile(self.0.as_ptr()) } < 0 {
+            eprintln!("临时 AppContainer 配置清理失败。");
+        }
+    }
+}
+impl Container {
+    pub(super) fn new(root: &Path, temp: &Path, stage: &Path) -> io::Result<Self> {
+        let identity = |path: &Path, kind: &str, n: usize| {
+            let hash = Sha256::digest(format!("alembic:{kind}:{}", path.display()));
+            let mut name = format!("S-1-15-{kind}");
+            for word in hash.chunks_exact(4).take(n) {
+                name.push_str(&format!(
+                    "-{}",
+                    u32::from_le_bytes(word.try_into().unwrap())
+                ));
+            }
+            sid(&name)
+        };
+        let name = wide(
+            &format!(
+                "Alembic.{:x}",
+                Sha256::digest(temp.to_string_lossy().as_bytes())
+            )[..40],
+        )?;
+        let mut raw = null_mut();
+        // SAFETY: 名称和输出指针在调用期间有效，遇到同名配置直接拒绝。
+        let result = unsafe {
+            Isolation::CreateAppContainerProfile(
+                name.as_ptr(),
+                name.as_ptr(),
+                name.as_ptr(),
+                null(),
+                0,
+                &mut raw,
+            )
+        };
+        if result < 0 {
+            return Err(io::Error::from_raw_os_error(result));
+        }
+        let profile = Profile(name);
+        let app = PackageSid(raw);
+        let cap = identity(root, "3-1024", 8)?;
+        let container = Self { app, cap, profile };
+        grant_access(stage, container.app.0, 0x1200a9)?;
+
+        Ok(container)
+    }
+}
+fn grant_access(path: &Path, who: PSID, mask: u32) -> io::Result<()> {
+    let name = wide(path.as_os_str())?;
+    let mut descriptor = null_mut();
+    let mut old = null_mut();
+    // SAFETY: 读取的描述符保留到新 DACL 已复制，身份只在当前任务中启用。
+    unsafe {
+        status(GetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            &mut old,
+            null_mut(),
+            &mut descriptor,
+        ))?;
+        let _guard = Local(descriptor);
+        if old.is_null() {
+            return Err(invalid());
+        }
+        let rights = acl(
+            &[access(
+                who,
+                mask,
+                SET_ACCESS,
+                OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+            )],
+            old,
+        )?;
+        status(SetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            rights.0.cast(),
+            null(),
+        ))?;
+    }
+    Ok(())
+}
+
+impl Container {
+    pub(super) fn verify(&self, process: HANDLE) -> io::Result<()> {
+        // SAFETY: 只查询挂起的进程，令牌及 SID 缓冲区在比较完成前一直有效。
+        unsafe {
+            let mut token = null_mut();
+            ok(OpenProcessToken(process, TOKEN_QUERY, &mut token))?;
+            let _guard = owned(token)?;
+            if query(token, TokenIsAppContainer)?[0] as u32 != 1 {
+                return Err(invalid());
+            }
+            // 容器只允许一个工作区能力，严禁额外网络或文件系统能力。
+            let caps = query(token, TokenCapabilities)?;
+            let groups = &*caps.as_ptr().cast::<TOKEN_GROUPS>();
+            if groups.GroupCount != 1 || EqualSid(groups.Groups[0].Sid, self.cap.0) == 0 {
+                return Err(invalid());
+            }
+            let data = query(token, TokenAppContainerSid)?;
+            let actual =
+                (*data.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>()).TokenAppContainer;
+            let label = query(token, TokenIntegrityLevel)?;
+            if actual.is_null()
+                || EqualSid(actual, self.app.0) == 0
+                || EqualSid(
+                    (*label.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid,
+                    sid("S-1-16-4096")?.0,
+                ) == 0
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(())
     }
 }
