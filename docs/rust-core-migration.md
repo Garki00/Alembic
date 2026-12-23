@@ -2,7 +2,7 @@
 
 ## 1. 当前进度与交接
 
-**更新于 2026-12-19 · M1、M2 已通过离线验收 · M3 已生成 Windows x64 测试安装包**
+**更新于 2026-12-23 · M3 本机回放通过，干净机验收待完成 · M4 未开始**
 
 独立 Rust EXE 提供标准输入输出模式、HTTP 与 SSE。当前源码的 Electron 外壳已改用 Rust。原有 `scripts/dev.ps1` 和 CLI 仍使用 Python。独立 Rust 联调使用 `scripts/dev-rust.ps1`。
 
@@ -13,8 +13,9 @@
 | M1 能对话 | 已通过离线验收 | 独立进程、旧数据样本、模拟供应商、Vue 新建与切换、停止、刷新及进程重启 |
 | M2 能工作 | 已通过 Windows x64 离线验收 | 三协议、权限、受限进程、子代理、扩展、自动化、旧数据隔离导入与 Vue 联调，差异见第 4 节 |
 | M3 能发布 | 进行中 | Rust 桌面启动与 NSIS 构建已接入，干净机安装升级和回退仍待验证 |
+| M4 清理旧版 Python 后端 | 未开始 | M3 整体验收通过后才允许删除旧入口、源码和依赖。保留 Agent 内置 Python |
 
-本轮通过 43 项默认 Rust 测试、3 项显式启用的 Windows 原生沙盒测试和独立进程 HTTP 回放。39 是当前 `tools.registry.TOOL_SPECS` 展开并去重后的内置工具名数量。它只用于统计工具覆盖率，不代表整体进度。动态插件、MCP 和派生的延迟调用入口单独验收。
+早期回归通过 43 项默认 Rust 测试、3 项显式启用的 Windows 原生沙盒测试和独立进程 HTTP 回放。39 是当前 `tools.registry.TOOL_SPECS` 展开并去重后的内置工具名数量。它只用于统计工具覆盖率，不代表整体进度。动态插件、MCP 和派生的延迟调用入口单独验收。
 
 **下一次从这里开始**
 
@@ -212,9 +213,11 @@ Remove-Item Env:M1_BROWSER
 
 ### M3 能发布（P2）
 
-- [ ] 用隔离数据副本验证 Windows x64 上的启动、鉴权、SSE、取消、托盘退出、真实沙盒与旧数据升级。完成干净机器测试和回退演练。
+- [x] 本机隔离回放。验证 Windows x64 启动、鉴权、SSE、取消、托盘创建与退出函数、真实沙盒、旧数据导入、后端异常退出后重启和数据副本回退。
+- [ ] 在可还原的干净 Windows x64 环境实测 NSIS 全新安装、跨版本升级、正式程序崩溃后恢复、托盘菜单退出、保留数据与清除数据两种卸载及重新安装旧版回退。记录系统版本、安装包哈希、快捷方式、卸载项、数据目录和残留进程。
 - [x] 切换 Electron 启动契约与安装资源，同步 `desktop/package.json`、发布脚本、NSIS、安装后校验、卸载流程和打包文档。任一时刻只有一个后端负责写入。
-- [ ] 验证核心功能不依赖 Python 解释器、旧 DLL、LangChain 或 PyInstaller，核对许可证、冷启动、常驻内存和包体积。保留回退版本，验收后再移除旧入口和依赖。
+- [x] 本机验证空 PATH、无内置运行库的独立后端，核对加载模块、启动耗时、工作集、包体积与锁定依赖的许可材料。保留回退版本。
+- [ ] 在无系统 Python 的干净机复核完整安装版和 Agent 内置 Python，补测首次启动与稳定工作集。保留原始记录，不用本机热缓存结果替代。
 
 #### 桌面启动与构建验证
 
@@ -234,9 +237,25 @@ node rust/backend/tests/electron.mjs desktop/dist/win-unpacked/ALEMBIC.exe
 - 设置 M1_BROWSER 为 Chrome 的绝对路径后，desktop.mjs 还会在空数据目录打开 Vue 向导，留空供应商显示名称，手动添加模型并完成两步初始化。离线测试不发起模型请求。
 - 在仓库根目录执行 `$env:M3_SLOW_SPLASH='1'; node rust/backend/tests/electron.mjs` 可模拟后端先就绪的场景。测试将启动页导航延后 1.5 秒，检测重叠加载，并验证主界面鉴权及托盘退出。正常启动和慢启动均已通过。延迟仅在测试中生效。
 - 隔离导入与代理测试在空 PATH 下完成两次启动，至健康检查分别为 845 ms 和 47 ms，bootstrap 后工作集分别为 12.9 和 12.8 MiB。未加载 Python 或旧核心 DLL。没有清空系统缓存，不能推断与 Python 版的性能差异。Rust EXE 约 20.2 MiB，未压缩应用目录约 697 MiB。
-- 本地 Electron 和单独构建的 asInvoker 测试版均已验证页面鉴权、托盘创建与退出函数触发的后端回收。普通进程直接启动带管理员清单的主程序返回 EACCES。正式安装版仍需实测托盘菜单交互和崩溃恢复。
+- 早期本地 Electron 和单独构建的 asInvoker 测试版均已验证页面鉴权、托盘创建与退出函数触发的后端回收。普通进程直接启动带管理员清单的主程序返回 EACCES。正式安装版仍需实测托盘菜单交互和崩溃恢复。
 - 2026-12-19 实测 44 项默认 Rust 测试、8 项打包与卸载测试通过。完整构建生成约 203 MiB 的未签名 NSIS 安装包，补充目录保护后复用前端重新打包。安装包和包内后端的 SHA-256 均与 release.json 匹配。包内 EXE 已通过 chat.mjs 的鉴权、SSE、取消、工具与真实沙盒回放。未执行安装器。
-- 依赖清单随包提供。adobe-cmap-parser、fxhash、mac、match_token、pdf-extract、selectors、type1-encoding-parser 的 crate 根目录缺少单独许可文本，仍需复核。
+#### 2026-12-23 本机验收记录
+
+- 基线为 Windows 11 家庭版 x64、非管理员，源码基于 612dba6，另含本轮许可清单生成及验收改动。完整构建后复用前端重打包，未执行安装器。最终未签名安装包 ALEMBIC-Setup-0.1.0-x64.exe 共 216577349 字节，SHA-256 为 e6f9b1f212074512969d359298528d5079cf54d4b97b82c44d5ff2368f38c6c3。解压应用约 706.6 MiB。安装器与 release.json、SHA256SUMS.txt 一致，从 NSIS 内层压缩包提取的后端、许可、Python、Git Bash、pasta、app.asar 和安装脚本与未压缩目录逐一匹配。
+- 包内后端 SHA-256 为 e0b0a9ad1821f7ab55370c945d7ec933d50dd96121ac67fe0f07b2f2c60c6cf6。空 PATH 新建临时目录，Chrome 初始化、鉴权、SSE、取消、四终端工具回放通过。三次启动至健康检查为 52 / 23 / 23 ms，bootstrap 后工作集 13.2 / 12.7 / 12.8 MiB。未清系统缓存，不代表干净机冷启动。普通与延迟启动的本地 Electron 均通过托盘创建、退出和后端回收。
+- 10 项打包、发布和卸载脚本测试通过。独立运行库回放验证 Node 26.13.1、Python 3.13.18、pnpm 12.21.0。内置 Python 仅供 Agent 命令使用。
+- 从 28144f8 和本轮安装包提取后端，独立目录不带运行库。设置 M3_PREVIOUS_EXE 为旧后端绝对路径再执行 desktop.mjs，验证旧版导入、备份、新版读取、强制结束后重新启动、旧版读取备份。两个包同为 0.1.0，不计入 NSIS 跨版本升级。前一安装包 SHA-256 为 07f289b4a1e84bbb0b23fd5f86c1eee0af6c577d26f87b5fdcbb67dbbdfaf6f4。
+- 核对七个缺少独立许可文件的 crate。match_token 使用同版本 html5ever 的 MIT 正文，已比对上游。selectors 按源码声明附 MPL-2.0。mac、fxhash 附 Apache-2.0 和已知源文件声明。adobe-cmap-parser、pdf-extract、type1-encoding-parser 按 Cargo 声明列明作者和 MIT 条款，未推定版权年份或持有人。node rust/backend/tests/release-notices.mjs 可指定包内 rust-notices.txt，验证正文标记与来源。此为工程核对，不代替分发合规审查。
+
+### M4 清理旧版 Python 后端
+
+**进入条件**：M3 所有验收项均有可复核的通过记录。记录候选安装包版本、SHA-256、测试机基线、升级前后状态、回退结果和可恢复的旧版本提交。任何未测或失败项均阻止进入 M4。
+
+1. [ ] 固化行为基线。将工具注册表、权限、历史数据导入和协议差异转为无密钥的离线契约样本。移除验收脚本对 Python 注册表和虚拟环境的实时引用。
+2. [ ] 切换开发和构建入口。将默认开发脚本切到 Rust，核对 CLI 的命令与退出行为，补齐仍需保留的功能。用 Rust 或 PowerShell 接管运行库下载、哈希验证和离线校验，验证干净环境无需系统 Python、uv 或 .venv。
+3. [ ] 按引用关系清理旧 Python 服务、CLI、PyInstaller、LangChain、旧 DLL 工程及仅供旧版使用的依赖和测试。先迁移仍在使用的脚本、样本和资源，保留共享文档、插件协议、历史数据导入与回退说明。不得删除用户数据。
+4. [ ] 保留 Agent 的 runtimes/win32-x64/python、运行库锁、许可、提示词、安装校验和沙盒执行权限。用空 PATH 验证 Agent 在工作区内运行内置 Python、拒绝越界写入、取消后回收子进程。普通后端启动和对话不得启动解释器。
+5. [ ] 更新中英文 README、AGENTS.md、构建与运行库文档。在没有系统 Python 的 Windows x64 环境从干净检出构建，重跑 Rust 离线、前端、Electron、安装升级、回退与卸载验收，记录包体积和残留引用检查结果。
 
 ## 5. 工程组织与交接规则
 

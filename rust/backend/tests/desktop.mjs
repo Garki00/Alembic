@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {once} from 'node:events'
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs'
+import {cpSync,mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs'
 import {join,resolve} from 'node:path'
 import {randomBytes} from 'node:crypto'
 import {tmpdir} from 'node:os'
@@ -16,12 +16,14 @@ const home=desktopHome(env)
 const old=join(root,'Alembic')
 assert.throws(()=>desktopHome({...env,ALEMBIC_HOME:old}))
 const exe=resolve(process.argv[2]||'dist/alembic-rust/alembic-backend.exe')
+const previous=process.env.M3_PREVIOUS_EXE && resolve(process.env.M3_PREVIOUS_EXE)
+const backup=join(root,'rollback')
 let child,proxy
 try{
   mkdirSync(join(old,'data'),{recursive:true})
   const prefs='{"theme":"dark"}'
   writeFileSync(join(old,'data/preferences.json'),prefs)
-  execFileSync(exe,['--import',old],{env:{...env,ALEMBIC_HOME:home},windowsHide:true})
+  execFileSync(previous||exe,['--import',old],{env:{...env,ALEMBIC_HOME:home},windowsHide:true})
   if(process.env.M1_BROWSER){
     const ui=launch(exe,{...env,ALEMBIC_HOME:join(root,'first-run')},'token','inherit',15000)
     child=ui.child
@@ -35,10 +37,12 @@ try{
     child.stdin.end()
     await exit
   }
-  for(let i=0;i<2;i++){
+  // 在已保存配置后终止测试进程，验证新进程能读取已落盘的数据和原始导入副本。
+  for(let i=0;i<(previous?4:3);i++){
     const token=randomBytes(24).toString('hex')
     const start=performance.now()
-    const launched=launch(exe,env,token,'inherit',15000)
+    const program=previous && (i===0||i===3)?previous:exe
+    const launched=launch(program,i===3?{...env,ALEMBIC_HOME:backup}:env,token,'inherit',15000)
     child=launched.child
     const exited=once(child,'exit')
     const port=await launched.ready
@@ -90,13 +94,22 @@ try{
     controller.abort()
     await proxy.close()
     proxy=null
+    if(i===1){
+      assert(child.kill('SIGKILL'))
+      const [code,signal]=await exited
+      assert(signal==='SIGKILL'||(code!==null && code!==0))
+      assert.equal(readFileSync(join(old,'data/preferences.json'),'utf8'),prefs)
+      continue
+    }
     child.stdin.end()
     const deadline=setTimeout(()=>child.kill(),5000)
     assert.equal((await exited)[0],0)
+    if(previous && i===0)cpSync(home,backup,{recursive:true,errorOnExist:true,force:false})
     clearTimeout(deadline)
     assert.equal(readFileSync(join(old,'data/preferences.json'),'utf8'),prefs)
   }
   console.log('桌面后端重启、代理鉴权、事件断流与旧数据保留通过')
+  if(previous)console.log('旧后端创建数据、新后端读取与重启、旧后端使用升级前副本回退通过')
 }finally{
   if(proxy)await proxy.close()
   if(child?.exitCode===null)child.kill()
