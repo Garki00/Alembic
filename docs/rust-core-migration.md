@@ -2,9 +2,9 @@
 
 ## 1. 当前进度与交接
 
-**更新于 2026-12-23 · M3 本机回放通过，干净机验收待完成 · M4 未开始**
+**更新于 2026-12-23 · M3 本机回放通过，干净机验收待完成 · M4 已归档旧后端**
 
-独立 Rust EXE 提供标准输入输出模式、HTTP 与 SSE。当前源码的 Electron 外壳已改用 Rust。原有 `scripts/dev.ps1` 和 CLI 仍使用 Python。独立 Rust 联调使用 `scripts/dev-rust.ps1`。
+独立 Rust EXE 提供标准输入输出模式、HTTP 与 SSE。默认开发脚本和桌面版均使用 Rust。旧版 CLI 和服务保存在 archive/python/。
 
 | 范围 | 状态 | 已有证据或缺口 |
 | --- | --- | --- |
@@ -13,13 +13,13 @@
 | M1 能对话 | 已通过离线验收 | 独立进程、旧数据样本、模拟供应商、Vue 新建与切换、停止、刷新及进程重启 |
 | M2 能工作 | 已通过 Windows x64 离线验收 | 三协议、权限、受限进程、子代理、扩展、自动化、旧数据隔离导入与 Vue 联调，差异见第 4 节 |
 | M3 能发布 | 进行中 | Rust 桌面启动与 NSIS 构建已接入，干净机安装升级和回退仍待验证 |
-| M4 清理旧版 Python 后端 | 未开始 | M3 整体验收通过后才允许删除旧入口、源码和依赖。保留 Agent 内置 Python |
+| M4 归档旧版 Python 后端 | 本机归档完成 | 旧代码保留，Agent 内置 Python 独立维护。干净机复核待完成 |
 
-早期回归通过 43 项默认 Rust 测试、3 项显式启用的 Windows 原生沙盒测试和独立进程 HTTP 回放。39 是当前 `tools.registry.TOOL_SPECS` 展开并去重后的内置工具名数量。它只用于统计工具覆盖率，不代表整体进度。动态插件、MCP 和派生的延迟调用入口单独验收。
+早期回归通过 43 项默认 Rust 测试、3 项显式启用的 Windows 原生沙盒测试和独立进程 HTTP 回放。39 是归档前 `tools.registry.TOOL_SPECS` 展开并去重后的内置工具名数量。它只用于统计工具覆盖率，不代表整体进度。动态插件、MCP 和派生的延迟调用入口单独验收。
 
 **下一次从这里开始**
 
-下一步在可还原的 Windows x64 测试机上完成 M3 安装、升级、卸载和回退演练。不要让两套后端共同写入正式数据。
+M3 剩余项暂停。恢复验收时在可还原的 Windows x64 测试机上完成 M3 安装、升级、卸载和回退演练。不要让两套后端共同写入正式数据。
 
 **目标边界**：最终由 Electron 启动一个独立的 `alembic-backend.exe`。核心后端、内置工具、模型适配、会话、审批、沙盒和存储均由 Rust 实现。保留 Vue 和 Electron。用户工作区内置的 Python、Node.js 命令运行时与后端运行依赖分开管理。
 
@@ -27,8 +27,8 @@
 | 路径 | 当前职责 | 后续处理 |
 | --- | --- | --- |
 | `rust/backend/Cargo.toml` | 独立 Rust 工程，有单独的 Cargo.lock、库和可执行入口 | 新迁移的唯一目标 |
-| `rust/Cargo.toml`、`rust/src/` | Python 使用的旧动态库，已有估算、预算、事件和工具决策代码 | 按模块复用经过验证的算法，移除 C ABI 与宿主依赖后再验收 |
-| `agents/`、`tools/`、`web/` 等 | 当前正式运行的 Python 后端和行为对照 | 保留到对应能力完成验证、正式切换并验证回退 |
+| `archive/python/rust/` | Python 使用的旧动态库，已有估算、预算、事件和工具决策代码 | 按模块复用经过验证的算法，移除 C ABI 与宿主依赖后再验收 |
+| `archive/python/` | 旧后端和 CLI 行为对照 | 仅用于历史查阅和恢复 |
 
 旧动态库的测试与性能数据只描述混合架构。独立程序不连接旧进程、不导入旧库，也不会在工具未实现时转发给 Python。桌面版使用独立目录，不自动接管旧数据。
 
@@ -189,13 +189,13 @@ Remove-Item Env:M1_BROWSER
 
 #### M2 整体验收与差异记录
 
-在仓库根目录运行 `node rust/backend/tests/acceptance.mjs`。需要 Windows x64、MSVC Rust 工具链和已缓存的锁定依赖、已同步的 .venv、已构建的 frontend/dist、已准备的锁定运行时、Program Files 下的 Git 和 Chrome（可用 M1_BROWSER 指定浏览器）。脚本检测缺失项并在任一步失败时退出。加 `--pickers` 可复测原生窗口，先选择初始 M2-workspace，再取消扩展目录选择。两个窗口已单独实测。Python 仅供测试端读取参考注册表和校验运行时，后端进程清空 PATH。供应商、MCP 和网络使用本机样本，未使用真实密钥或外部服务。
+在仓库根目录运行 `node rust/backend/tests/acceptance.mjs`。需要 Windows x64、MSVC Rust 工具链和已缓存的锁定依赖、Node.js 与 npm、已构建的 frontend/dist、已准备的锁定运行时、Program Files 下的 Git 和 Chrome（可用 M1_BROWSER 指定浏览器）。脚本检测缺失项并在任一步失败时退出。加 `--pickers` 可复测原生窗口，先选择初始 M2-workspace，再取消扩展目录选择。两个窗口已单独实测。Node.js 读取静态契约并校验运行时，后端进程清空 PATH。供应商、MCP 和网络使用本机样本，未使用真实密钥或外部服务。
 
 | 对照面 | 结果与边界 |
 | --- | --- |
 | 路由和 Vue | `tests/audit.mjs` 对照 Python 装饰器与 Rust 路由的 HTTP 方法和路径，归一化参数名后 77 组相同。扫描 Vue 源码得到 58 个路径，包含自动化组合路径。静态检查不验证全部响应字段。独立进程回放覆盖设置、供应商、工作区、角色、会话、工具、审批、提问、进程、子代理、扩展和自动化。Chrome 验证对话、切换、停止和刷新。 |
 | 工具 | 从 bootstrap 对照 39 个 Python 设置项的工具名、默认开关、延迟标记、超时。agent 包含 send_message，mock_data 对应 mock_lookup，praise_subagent 仅为设置。另有两个 Skill 读取入口和派生的 deferred_tool_call。Git 状态与差异因准备 ACL 仍按命令审批。仅支持 CMD 与 PowerShell，无 POSIX 只读命令豁免。 |
-| CLI | main.py 仍属 Python。/new、/session、/sessions 对应会话创建、选择和列表，/history、/todos、/compact 对应 messages、todos、compact，/approvals 对应审批接口，/status 可通过 health、bootstrap 和沙盒状态查询。/debug、/help、/exit、/quit 是本地界面操作。Rust 标准输入仍只提供只读工具协议，完整对话使用 HTTP。 |
+| CLI | main.py 已随 Python 后端归档。/new、/session、/sessions 对应会话创建、选择和列表，/history、/todos、/compact 对应 messages、todos、compact，/approvals 对应审批接口，/status 可通过 health、bootstrap 和沙盒状态查询。/debug、/help、/exit、/quit 是本地界面操作。Rust 标准输入仍只提供只读工具协议，完整对话使用 HTTP。 |
 | 旧数据 | 先停止源端写入并准备离线副本。指定空的独立 ALEMBIC_HOME，运行 `alembic-backend.exe --import <含 data 或 memory 的副本根目录>`。拒绝目标与源或默认目录重叠、非空目标、链接、残留 SQLite 日志和损坏的顶层 JSON。复制后转换扁平模型与自定义提示，保留角色历史，禁用 MCP、暂停未结束任务、清除排队标记。测试验证源文件不变和重复导入拒绝。工作区路径仍指向原位置，运行前须改为隔离工作区。未覆盖所有历史版本。 |
 | 扩展和网络 | 自定义 profile、显式模型或档位失败、前后台审批、报告隔离、可选点评与通知续跑均离线回放。send_message 用于续接已结束的子会话。MCP 不支持 OAuth，stdio 仅接受受限 Windows EXE。未加载 Python 原生插件。PDF 和 Excel 正常样本已补齐。搜索只接入 Bing，天气为和风；网络用本地响应与非法地址拒绝验证，生图回放 base64 与参考图。 |
 
@@ -222,7 +222,7 @@ Remove-Item Env:M1_BROWSER
 #### 桌面启动与构建验证
 
 - Electron 使用 `--desktop`、随机 ALEMBIC_TOKEN、WEB_PORT=0 和独立 ALEMBIC_HOME。只接受标准输出首行的 `http://127.0.0.1:<port>`。父进程关闭标准输入管道时后端退出。`--http` 仍可独立运行。
-- 默认写入 `%APPDATA%\Alembic-Rust`。Rust 解析实际路径后拒绝与 Python 默认目录重叠。导入和回退见[打包文档](packaging.md)。发布构建校验打包前后 EXE 哈希，拒绝旧 _internal。构建端 Python 校验命令运行时。
+- 默认写入 `%APPDATA%\Alembic-Rust`。Rust 解析实际路径后拒绝与 Python 默认目录重叠。导入和回退见[打包文档](packaging.md)。发布构建校验打包前后 EXE 哈希，拒绝旧 _internal。构建端现由 Node.js 校验命令运行时。
 - 以下回放均使用临时数据。最后一条要求具备运行管理员清单程序的权限。
 
 ```powershell
@@ -247,15 +247,15 @@ node rust/backend/tests/electron.mjs desktop/dist/win-unpacked/ALEMBIC.exe
 - 从 28144f8 和本轮安装包提取后端，独立目录不带运行库。设置 M3_PREVIOUS_EXE 为旧后端绝对路径再执行 desktop.mjs，验证旧版导入、备份、新版读取、强制结束后重新启动、旧版读取备份。两个包同为 0.1.0，不计入 NSIS 跨版本升级。前一安装包 SHA-256 为 07f289b4a1e84bbb0b23fd5f86c1eee0af6c577d26f87b5fdcbb67dbbdfaf6f4。
 - 核对七个缺少独立许可文件的 crate。match_token 使用同版本 html5ever 的 MIT 正文，已比对上游。selectors 按源码声明附 MPL-2.0。mac、fxhash 附 Apache-2.0 和已知源文件声明。adobe-cmap-parser、pdf-extract、type1-encoding-parser 按 Cargo 声明列明作者和 MIT 条款，未推定版权年份或持有人。node rust/backend/tests/release-notices.mjs 可指定包内 rust-notices.txt，验证正文标记与来源。此为工程核对，不代替分发合规审查。
 
-### M4 清理旧版 Python 后端
+### M4 归档旧版 Python 后端
 
-**进入条件**：M3 所有验收项均有可复核的通过记录。记录候选安装包版本、SHA-256、测试机基线、升级前后状态、回退结果和可恢复的旧版本提交。任何未测或失败项均阻止进入 M4。
+按调整后的顺序先归档，保留全部 Python 源码和历史恢复途径。M3 的干净机记录仍是发布验收的一部分，归档不改变其状态。
 
-1. [ ] 固化行为基线。将工具注册表、权限、历史数据导入和协议差异转为无密钥的离线契约样本。移除验收脚本对 Python 注册表和虚拟环境的实时引用。
-2. [ ] 切换开发和构建入口。将默认开发脚本切到 Rust，核对 CLI 的命令与退出行为，补齐仍需保留的功能。用 Rust 或 PowerShell 接管运行库下载、哈希验证和离线校验，验证干净环境无需系统 Python、uv 或 .venv。
-3. [ ] 按引用关系清理旧 Python 服务、CLI、PyInstaller、LangChain、旧 DLL 工程及仅供旧版使用的依赖和测试。先迁移仍在使用的脚本、样本和资源，保留共享文档、插件协议、历史数据导入与回退说明。不得删除用户数据。
-4. [ ] 保留 Agent 的 runtimes/win32-x64/python、运行库锁、许可、提示词、安装校验和沙盒执行权限。用空 PATH 验证 Agent 在工作区内运行内置 Python、拒绝越界写入、取消后回收子进程。普通后端启动和对话不得启动解释器。
-5. [ ] 更新中英文 README、AGENTS.md、构建与运行库文档。在没有系统 Python 的 Windows x64 环境从干净检出构建，重跑 Rust 离线、前端、Electron、安装升级、回退与卸载验收，记录包体积和残留引用检查结果。
+1. [x] 在 [archive/python/](../archive/python/) 保留 191 个 Python 文件、兼容库、依赖锁、测试和构建资料。共 215 个文件按 LF 归一后与 a52aa8c 一致。[恢复说明](../archive/README.md)。
+2. [x] 在 rust/backend/tests/legacy-contract.json 固化旧服务的 77 条路由与 39 个工具。audit.mjs 核对 Rust 路由声明和实际工具响应，权限、协议和历史导入继续由离线测试覆盖。
+3. [x] 默认 dev.ps1 调用 dev-rust.ps1。旧交互式 CLI 仅归档。Node.js 脚本接管锁定运行库下载、完整性检查和离线重建，构建和验收均不再调用系统 Python。
+4. [x] 保留 Agent Python、Node.js、pnpm、运行库锁及安装校验。本机离线缓存重建与校验通过。运行 acceptance.mjs 通过 Vue、独立后端、Windows 沙盒和空 PATH 下三种内置运行库的版本回放。扩展后的 runtimes.mjs 单独实测内置 Python 允许工作区写入、拒绝越界写入，取消后父进程和子进程均已退出。
+5. [ ] 在无系统 Python 的干净 Windows x64 环境验证全新检出、构建、安装和回退。记录安装包体积。与 M3 待测项一起记录。
 
 ## 5. 工程组织与交接规则
 

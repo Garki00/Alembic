@@ -8,11 +8,13 @@ ALEMBIC bundles native Windows x64 Node.js, pnpm and a full CPython distribution
 
 The standalone Rust backend on Windows looks for `runtimes/win32-x64` beside its executable. Its command launcher and workspace dependency prompt share the same resolver. The bundle needs `bin/pnpm.cmd`, `node/node.exe`, `python/python.exe` and `pnpm/pnpm.exe`. Versions come from `installed.json` when available. With no bundle, development commands keep their sanitized PATH. An incomplete or redirected bundle blocks command launch. The launcher rejects overlap with the command workspace and grants read and execute access before starting the restricted process. Packaging and verification remain separate steps.
 
-From the repository root, using the build Python:
+When a local receipt exists, dev.ps1 stages verified files beside the release executable using --dev. This step is offline. It rejects damaged or stale bundles.
+
+From the repository root, using Node.js and Windows curl.exe and tar.exe:
 
 ```powershell
-.\.venv\Scripts\python.exe scripts/provision_runtimes.py
-.\.venv\Scripts\python.exe scripts/provision_runtimes.py --offline --verify
+node scripts/provision-runtimes.mjs
+node scripts/provision-runtimes.mjs --offline --verify
 ```
 
 The first command downloads only the artifacts pinned in `packaging/runtimes.lock.json`, checks SHA-256 (and npm SHA-512 integrity for pnpm), rejects archive traversal and links, and atomically installs `runtimes/win32-x64`. Downloads are cached under `.tmp/runtime-downloads`. `--offline` forbids downloads; `--verify` requires an existing complete installation and checks its receipt and immutable file hashes (regenerable Python bytecode caches are excluded). A failed or altered existing installation is reported instead of silently overwritten. A release update requires deliberately updating the lock and provisioning a fresh bundle.
@@ -27,20 +29,20 @@ The locked versions were checked against official metadata on 2026-11-20:
 
 CPython includes pip, venv, SSL and the normal standard library. pnpm's launcher explicitly prepends the bundled Node directory so package scripts use the same Node version. Package installation still depends on the session's network policy and writable workspace; bundling a package manager does not grant network access.
 
-`packaging/build.ps1` provisions before PyInstaller runs. `packaging/backend.spec` refuses a missing or mismatched bundle and copies the complete directory, including upstream licenses, alongside `alembic-backend.exe`. The binaries are reproducible build artifacts and are excluded from Git. The build machine still needs the project's build environment; the resulting runtime bundle does not depend on host Node, pnpm or Python installations.
+The Rust build verifies the locked bundle. Electron copies it to resources/backend/runtimes/win32-x64 beside the backend executable. Keep the runtime binaries out of Git.
 
 ## Execution and verification
 
-`tools/env.py` filters inherited and override environment variables before adding bundled paths. Model API credentials are not inherited. The Windows sandbox leaves reads unrestricted, so the fixed application bundle stays readable. No model-provided runtime directory is accepted.
+The Rust command launcher filters inherited and override environment variables before adding bundled paths. Model API credentials are not inherited. The Windows sandbox leaves reads unrestricted, so the fixed application bundle stays readable. No model-provided runtime directory is accepted.
 
 When a command tool (`run_command` or `start_process`) is available, the system prompt contains a `# Workspace dependencies` section with the absolute paths and versions of the bundled Python, Node.js and pnpm binaries. This section is implicit: it is not a model-callable tool, has no settings card, and resolves the same frozen path as command execution, so it remains correct in an installed distribution. The Windows sandbox also adds a read/execute ACE for the runtime root and the current user when it prepares a command; without that grant, Python cannot load its DLLs under the write-restricted token. `sandbox_access` can grant the same read-only access to another existing directory after user approval.
 
 ```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests -p runtimes_test.py
-.\.venv\Scripts\python.exe -m unittest discover -s tests -p env_test.py
+node rust/backend/tests/archive.mjs
+node rust/backend/tests/runtimes.mjs
 ```
 
-The native smoke test empties the host PATH, runs all three executables, creates a virtual environment with pip, imports standard-library extension modules, and runs a pnpm package script that verifies its Node executable location. On other platforms or without a provisioned bundle, the native execution test is skipped explicitly. Native Windows executables are not Linux interpreters inside WSL; this bundle targets the native Windows terminals.
+On Windows x64, build the debug backend first. The smoke test clears PATH and checks all three executable versions through a sandboxed command. It checks the Python executable path, workspace writes, denial of writes outside the workspace and process tree termination on cancellation. This Windows bundle does not supply Linux interpreters inside WSL.
 
 Validation on 2026-11-20 also exercised the bundled runtimes through `tools.shell` with an empty host PATH: Node and Python versions, creation of a workspace venv and its pip, and pnpm all completed with exit code 0. The copied PyInstaller distribution bundle passed the same empty-PATH executable/venv/pnpm script smoke test.
 

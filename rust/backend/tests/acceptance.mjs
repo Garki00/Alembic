@@ -5,9 +5,10 @@ import assert from 'node:assert/strict'
 
 assert.equal(process.platform,'win32')
 const browser=process.env.M1_BROWSER || 'C:/Program Files/Google/Chrome/Application/chrome.exe'
-for(const path of [browser,'C:/Program Files/Git/cmd/git.exe','frontend/dist/index.html','.venv/Scripts/python.exe'])accessSync(path)
+for(const path of [browser,'C:/Program Files/Git/cmd/git.exe','frontend/dist/index.html'])accessSync(path)
 const run=(command,args,env=process.env)=>execFileSync(command,args,{stdio:'inherit',env})
-run('.venv/Scripts/python.exe',['scripts/provision_runtimes.py','--offline','--verify'])
+run(process.execPath,['scripts/provision-runtimes.mjs','--offline','--verify'])
+run(process.execPath,['rust/backend/tests/archive.mjs'])
 const flags=['--manifest-path','rust/backend/Cargo.toml','--locked','--offline']
 run('cargo',['test',...flags])
 run('cargo',['test',...flags,'--test','commands','--test','windows_sandbox','--','--ignored'])

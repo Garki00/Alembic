@@ -10,8 +10,8 @@ if ($Clean) {
 }
 & cargo build --manifest-path $manifest --release --locked --offline
 if ($LASTEXITCODE) { throw "Rust 编译失败，请先执行 cargo fetch --manifest-path rust/backend/Cargo.toml --locked" }
-& ".\.venv\Scripts\python.exe" scripts/provision_runtimes.py --offline --verify
-if ($LASTEXITCODE) { throw "请先运行 scripts/provision_runtimes.py 准备内置运行时" }
+& node scripts/provision-runtimes.mjs --offline --verify
+if ($LASTEXITCODE) { throw "请先运行 node scripts/provision-runtimes.mjs 准备内置运行时" }
 $dest = Join-Path $root "dist\alembic-rust"
 New-Item -ItemType Directory -Path $dest -Force | Out-Null
 & node packaging/tools/rust-notices.mjs $dest

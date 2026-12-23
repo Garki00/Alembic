@@ -1,0 +1,394 @@
+{
+  "routes": [
+    "delete /api/approvals",
+    "delete /api/automations/{}",
+    "delete /api/extensions/mcp/{}",
+    "delete /api/prompts/{}",
+    "delete /api/providers/{}",
+    "delete /api/roles/{}",
+    "delete /api/roles/{}/sessions/{}",
+    "delete /api/sessions/{}",
+    "delete /api/workspaces/{}",
+    "get /",
+    "get /api/approvals",
+    "get /api/automations",
+    "get /api/automations/{}",
+    "get /api/automations/{}/runs/{}",
+    "get /api/bootstrap",
+    "get /api/extensions",
+    "get /api/health",
+    "get /api/permissions",
+    "get /api/preferences",
+    "get /api/processes",
+    "get /api/processes/events",
+    "get /api/processes/{}",
+    "get /api/prompts",
+    "get /api/providers",
+    "get /api/roles",
+    "get /api/roles/{}/sessions",
+    "get /api/roles/{}/sessions/{}/messages",
+    "get /api/sandbox/status",
+    "get /api/sessions",
+    "get /api/sessions/{}/messages",
+    "get /api/sessions/{}/todos",
+    "get /api/subagents",
+    "get /api/subagents/events",
+    "get /api/subagents/{}",
+    "get /api/tools",
+    "get /api/workspace/file",
+    "get /api/workspace/files",
+    "get /api/workspaces",
+    "get /api/workspaces/browse",
+    "patch /api/extensions/skills/{}",
+    "patch /api/providers/{}/models/{}/thinking",
+    "patch /api/roles/{}/sessions/{}",
+    "patch /api/sessions/{}",
+    "patch /api/workspaces/{}",
+    "post /api/approvals/{}",
+    "post /api/automations",
+    "post /api/automations/{}/pause",
+    "post /api/automations/{}/run",
+    "post /api/chat",
+    "post /api/extensions/pick-directory",
+    "post /api/extensions/refresh",
+    "post /api/processes/{}/stop",
+    "post /api/prompts",
+    "post /api/prompts/select",
+    "post /api/providers",
+    "post /api/providers/fetch",
+    "post /api/providers/{}/activate",
+    "post /api/questions/{}",
+    "post /api/role-chat",
+    "post /api/roles",
+    "post /api/sessions",
+    "post /api/sessions/{}/attachments",
+    "post /api/sessions/{}/branch",
+    "post /api/sessions/{}/cancel",
+    "post /api/sessions/{}/compact",
+    "post /api/subagents/{}/stop",
+    "post /api/workspaces",
+    "post /api/workspaces/pick",
+    "post /api/workspaces/{}/activate",
+    "put /api/automations/{}",
+    "put /api/extensions/directories",
+    "put /api/extensions/mcp/{}",
+    "put /api/permissions",
+    "put /api/preferences",
+    "put /api/prompts/{}",
+    "put /api/roles/{}",
+    "put /api/tools/{}"
+  ],
+  "tools": {
+    "get_current_time": [
+      [
+        "get_current_time"
+      ],
+      false,
+      true,
+      null
+    ],
+    "list_timezones": [
+      [
+        "list_timezones"
+      ],
+      false,
+      true,
+      null
+    ],
+    "list_dir": [
+      [
+        "list_dir"
+      ],
+      false,
+      true,
+      null
+    ],
+    "read_file": [
+      [
+        "read_file"
+      ],
+      false,
+      true,
+      null
+    ],
+    "search_files": [
+      [
+        "search_files"
+      ],
+      false,
+      true,
+      null
+    ],
+    "find_files": [
+      [
+        "find_files"
+      ],
+      false,
+      true,
+      null
+    ],
+    "file_stat": [
+      [
+        "file_stat"
+      ],
+      false,
+      true,
+      null
+    ],
+    "write_file": [
+      [
+        "write_file"
+      ],
+      false,
+      true,
+      null
+    ],
+    "edit_file": [
+      [
+        "edit_file"
+      ],
+      false,
+      true,
+      null
+    ],
+    "make_dir": [
+      [
+        "make_dir"
+      ],
+      false,
+      true,
+      null
+    ],
+    "delete_file": [
+      [
+        "delete_file"
+      ],
+      false,
+      true,
+      null
+    ],
+    "move_file": [
+      [
+        "move_file"
+      ],
+      false,
+      true,
+      null
+    ],
+    "copy_file": [
+      [
+        "copy_file"
+      ],
+      false,
+      true,
+      null
+    ],
+    "read_document": [
+      [
+        "read_document"
+      ],
+      true,
+      true,
+      null
+    ],
+    "read_image": [
+      [
+        "read_image"
+      ],
+      true,
+      true,
+      null
+    ],
+    "generate_image": [
+      [
+        "generate_image"
+      ],
+      false,
+      true,
+      null
+    ],
+    "apply_patch": [
+      [
+        "apply_patch"
+      ],
+      false,
+      true,
+      null
+    ],
+    "batch_edit": [
+      [
+        "batch_edit"
+      ],
+      false,
+      true,
+      null
+    ],
+    "fetch_url": [
+      [
+        "fetch_url"
+      ],
+      false,
+      true,
+      60
+    ],
+    "web_search": [
+      [
+        "web_search"
+      ],
+      false,
+      true,
+      45
+    ],
+    "download_file": [
+      [
+        "download_file"
+      ],
+      true,
+      true,
+      null
+    ],
+    "todo_write": [
+      [
+        "todo_write"
+      ],
+      false,
+      true,
+      null
+    ],
+    "ask_user_question": [
+      [
+        "ask_user_question"
+      ],
+      false,
+      true,
+      null
+    ],
+    "agent": [
+      [
+        "agent",
+        "send_message"
+      ],
+      false,
+      true,
+      null
+    ],
+    "praise_subagent": [
+      [],
+      false,
+      false,
+      null
+    ],
+    "wait_agent": [
+      [
+        "wait_agent"
+      ],
+      false,
+      true,
+      null
+    ],
+    "tools_search": [
+      [
+        "tools_search"
+      ],
+      false,
+      true,
+      null
+    ],
+    "run_command": [
+      [
+        "run_command"
+      ],
+      false,
+      true,
+      null
+    ],
+    "sandbox_access": [
+      [
+        "sandbox_access"
+      ],
+      false,
+      true,
+      null
+    ],
+    "start_process": [
+      [
+        "start_process"
+      ],
+      false,
+      true,
+      null
+    ],
+    "stop_process": [
+      [
+        "stop_process"
+      ],
+      false,
+      true,
+      null
+    ],
+    "list_processes": [
+      [
+        "list_processes"
+      ],
+      true,
+      true,
+      null
+    ],
+    "read_process_logs": [
+      [
+        "read_process_logs"
+      ],
+      true,
+      true,
+      null
+    ],
+    "wait_process": [
+      [
+        "wait_process"
+      ],
+      true,
+      true,
+      null
+    ],
+    "git_status": [
+      [
+        "git_status"
+      ],
+      true,
+      true,
+      null
+    ],
+    "git_diff": [
+      [
+        "git_diff"
+      ],
+      true,
+      true,
+      null
+    ],
+    "git_commit": [
+      [
+        "git_commit"
+      ],
+      true,
+      true,
+      null
+    ],
+    "get_weather": [
+      [
+        "get_weather"
+      ],
+      true,
+      false,
+      null
+    ],
+    "mock_data": [
+      [
+        "mock_lookup"
+      ],
+      true,
+      false,
+      null
+    ]
+  }
+}

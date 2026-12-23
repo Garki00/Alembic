@@ -11,7 +11,8 @@ const home=join(root,'home'),work=join(root,'work'),data=join(home,'data'),app=j
 const exe=join(app,'alembic-backend.exe')
 const bundle=join(app,'runtimes','win32-x64')
 const lock=JSON.parse(await readFile('packaging/runtimes.lock.json','utf8'))
-let backend
+import {setTimeout as delay} from 'node:timers/promises'
+let backend, probe=false
 const mock=createServer(async(req,res)=>{
   let body=''
   for await(const buf of req)body+=buf
@@ -20,7 +21,7 @@ const mock=createServer(async(req,res)=>{
   for(const {version} of Object.values(lock.artifacts))assert(messages[0].content.includes(version))
   const last=messages.at(-1)
   const delta=last.role==='tool'?{content:'completed'}:{tool_calls:[{
-    id:'versions',index:0,function:{name:'run_command',arguments:JSON.stringify({terminal:'cmd',command:'python --version && node --version && pnpm --version'})}
+    id:probe?'boundary':'versions',index:0,function:{name:'run_command',arguments:JSON.stringify({terminal:'cmd',command:probe?'python -I -B probe.py':'python --version && node --version && pnpm --version'})}
   }]}
   res.writeHead(200,{'Content-Type':'text/event-stream'})
   res.end('data: '+JSON.stringify({choices:[{delta}]})+'\n\ndata: [DONE]\n\n')
@@ -43,6 +44,43 @@ try{
   assert.doesNotMatch(result,/event: approval/)
   for(const {version} of Object.values(lock.artifacts))assert(result.includes(version),result)
   console.log('Bundled commands OK',Object.values(lock.artifacts).map(a=>a.version))
+  // 通过真实命令路径验证工作区写入、越界拒绝和取消时的进程树回收。
+  await writeFile(join(work,'probe.py'),`import os, pathlib, subprocess, sys, time
+assert pathlib.Path(sys.executable).resolve() == pathlib.Path(${JSON.stringify(join(bundle,'python/python.exe'))}).resolve()
+try:
+    pathlib.Path('../outside.txt').write_text('unexpected')
+except PermissionError:
+    pass
+else:
+    raise AssertionError('write outside workspace succeeded')
+child = subprocess.Popen([sys.executable, '-I', '-B', '-c', 'import time; time.sleep(45)'])
+pathlib.Path('pids.tmp').write_text(f'{os.getpid()} {child.pid}')
+os.replace('pids.tmp', 'pids.txt')
+time.sleep(45)
+`)
+  probe=true
+  const pending=post('chat',{session_id:session.id,workspace_id:'w',permission_mode:'edit',message:'boundary'}).then(r=>r.text())
+  const pids=await Promise.race([pending.then(()=>{throw Error('Python probe exited early')}),(async()=>{
+    for(let i=0;i<150;i++){
+      try{return (await readFile(join(work,'pids.txt'),'utf8')).split(' ').map(Number)}
+      catch(e){if(e.code!=='ENOENT')throw e}
+      await delay(100)
+    }
+    throw Error('Python probe timeout')
+  })()])
+  assert.equal(pids.length,2)
+  for(const pid of pids)process.kill(pid,0)
+  assert((await post('sessions/'+session.id+'/cancel',{})).ok)
+  await pending
+  for(const pid of pids){
+    for(let i=0;i<50;i++){
+      try{process.kill(pid,0)}catch(e){if(e.code==='ESRCH')break;throw e}
+      await delay(100)
+    }
+    assert.throws(()=>process.kill(pid,0),{code:'ESRCH'})
+  }
+  await assert.rejects(readFile(join(root,'outside.txt')),{code:'ENOENT'})
+  console.log('Bundled Python boundary and cancellation OK')
 }finally{
   if(backend?.exitCode===null){const stopped=once(backend,'exit');backend.kill();await stopped}
   mock.closeAllConnections()

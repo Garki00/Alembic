@@ -93,6 +93,12 @@ if (!$SkipBuild) {
     if ($LASTEXITCODE -ne 0) { throw 'Rust 编译失败。首次使用请确认 Cargo 依赖已下载。' }
 }
 if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw '没有找到 Release 后端，请去掉 -SkipBuild 再运行。' }
+# 开发版与安装版都从 EXE 旁读取运行库。只同步本地已准备的文件，不在启动时下载。
+if ((Test-Path -LiteralPath (Join-Path $root 'runtimes\win32-x64\installed.json')) -or
+    (Test-Path -LiteralPath (Join-Path $target 'release\runtimes\win32-x64'))) {
+    & $node (Join-Path $root 'scripts\provision-runtimes.mjs') --dev
+    if ($LASTEXITCODE) { throw '开发运行库校验失败。' }
+}
 foreach ($port in @($BackendPort, $FrontendPort)) {
     $probe = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $port)
     try { $probe.Start() } catch { throw "端口 $port 已占用或不可用，请用 -BackendPort 或 -FrontendPort 更换端口。" }

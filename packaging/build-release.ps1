@@ -235,7 +235,7 @@ $backendExe = Join-Path $root "dist\alembic-rust\alembic-backend.exe"
 Assert-File (Join-Path $root "dist\alembic-rust\rust-notices.txt") "Missing Rust notices."
 Assert-File $backendExe "Run packaging\build.ps1 first."
 Assert-File (Join-Path $root "runtimes\win32-x64\installed.json") `
-    "Run scripts\provision_runtimes.py first."
+    "Run node scripts\provision-runtimes.mjs first."
 
 # ---------------------------------------------------------------------------
 # Electron unpacked app

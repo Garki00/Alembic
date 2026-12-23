@@ -51,10 +51,9 @@ resources\install\           nsis-postinstall.ps1 / uninstall-worker.ps1
 
 ## 2. 构建准备
 
-要求：Windows 10 1809+ x64、Node.js 20+、Python 3.11+、[uv](https://docs.astral.sh/uv/)。
+要求：Windows 10 1809+ x64、Node.js 22.12+、npm、Rust MSVC 工具链及 Windows SDK。
 
 ```powershell
-uv sync
 cd frontend; npm install; cd ..
 cd desktop;  npm install; cd ..
 ```
@@ -71,16 +70,16 @@ $env:npm_config_cache = "$PWD\.tmp\npm-cache"
 
 ```powershell
 cargo fetch --manifest-path rust/backend/Cargo.toml --locked
-.\.venv\Scripts\python.exe scripts/provision_runtimes.py
+node scripts/provision-runtimes.mjs
 .\scripts\provision-gitbash.ps1
 .\scripts\provision-gitbash.ps1 -Offline
 .\scripts\provision-terminal-network.ps1
 .\scripts\provision-terminal-network.ps1 -Offline
 ```
 
-打包时 Cargo 使用 --locked --offline，构建端 Python 只校验运行时。Rust 目录选择使用原生窗口。脚本按 Cargo 依赖树汇总包名、版本、许可声明与可用文本。缺失的许可文本另行核对，清单生成不构成发布许可审核。
+打包时 Cargo 使用 --locked --offline，Node.js 校验运行时。Rust 目录选择使用原生窗口。脚本按 Cargo 依赖树汇总包名、版本、许可声明与可用文本。缺失的许可文本另行核对，清单生成不构成发布许可审核。
 
-后端通过 `scripts/provision_runtimes.py` 下载锁定版本的 Node / Python / pnpm，缓存在
+构建脚本通过 `scripts/provision-runtimes.mjs` 下载锁定版本的 Node / Python / pnpm，缓存在
 `.tmp/runtime-downloads`，版本与哈希见 `packaging/runtimes.lock.json` 和
 [runtimes.md](runtimes.md)。
 
