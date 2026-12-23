@@ -1,5 +1,9 @@
 # 扩展：工具、MCP 与 Agent Skills
 
+## 独立 Rust 后端（M2）
+
+仅连接用户明确保存并启用的 MCP 服务。支持 Streamable HTTP、传统 SSE（消息端点必须同源）与 Windows stdio。stdio 使用绝对路径的 EXE，经 Windows 受限进程启动，不经 shell，使用过滤后的环境和独立临时目录。缺少沙盒时拒绝启动。OAuth 暂不支持。旧数据副本导入时会关闭 MCP，复核配置后再手动启用。独立后端可发现并读取 Skills，不执行 Python 原生插件。
+
 「设置 → 扩展」统一管理三类能力：**工具 / MCP / Skill**。各页按「内置 / 插件」折叠分组，工具页保留网格和列表视图。安装目录、启用开关和刷新按钮用于本机配置；安装来源应由用户选择和信任。
 
 ## 目录、配置与刷新
@@ -71,6 +75,8 @@ def greet(arguments, ctx, config):
 **原生插件属于可信宿主代码**：默认禁用，统一按 `exec` 风险进入现有权限与审批流程。扫描不执行代码，但启用并批准调用后，Python 代码运行于后端进程，拥有后端账户权限。安装路径检查不是 Python 沙盒。需要文件或命令隔离的实现，应显式复用工作区路径检查和现有命令沙盒接口，不应直接绕过它们调用系统。
 
 ## MCP 服务器
+
+每次调用前，宿主重新核对服务器是否启用、连接是否有效以及配置是否变化。源码版加载 Rust 库时，原生校验仅接收布尔状态，不接收服务器密钥。状态不一致或校验失败时拒绝调用。
 
 支持官方 Python MCP SDK 的 **stdio、Streamable HTTP、SSE** 三种传输。可以在界面添加服务器，也可以在 MCP 安装目录中放置任意 `*.json` 文件，其顶层采用 `mcpServers` 映射：
 
@@ -161,3 +167,7 @@ Report concrete findings with file references.
 | `GET /api/tools`、`PUT /api/tools/{name}` | 原有工具开关及参数接口 |
 
 开发入口分别是 `extensions/manager.py`（持久化和注册）、`extensions/plugins.py`（清单及调用）、`extensions/mcp.py`（协议客户端）、`extensions/skills.py`（发现与渐进读取）。注册表仍是工具构建与风险分类的共同来源，新增扩展不应另建一套绕开审批的调用通道。
+
+## 独立 Rust 后端进度（2026-12-15）
+
+Rust 端通过 rmcp 接入 Streamable HTTP。发现目录不会启动 MCP。仅用户明确保存并启用的 HTTPS 或回环 HTTP 服务可用，执行前复核配置指纹。stdio、传统 SSE、OAuth、原生插件执行尚未接入。Windows 插件目录选择接口使用 rfd，未在桌面安装包验证。

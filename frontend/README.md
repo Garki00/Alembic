@@ -1,6 +1,6 @@
 # ALEMBIC 前端
 
-Vue 3 + Vite + TypeScript 实现的对话工作区。后端是仓库根目录的 FastAPI 应用，
+Vue 3 + Vite + TypeScript 实现的对话工作区。后端是rust/backend 下的 Rust 应用，
 两者通过 `/api` 通信，开发时由 Vite 代理请求。
 
 ## 开发
@@ -19,13 +19,7 @@ npm install --ignore-scripts --registry=https://registry.npmmirror.com
 `--ignore-scripts` 不是必须的，但在受限终端里能避开 esbuild 等包的 postinstall
 子进程被拒（Vue / Vite 本身不依赖这些 lifecycle 脚本）。
 
-先在仓库根目录启动后端：
-
-```powershell
-.\.venv\Scripts\python.exe -m web   # http://127.0.0.1:8000
-```
-
-或者在仓库根目录一键启动两者：`.\scripts\dev.ps1`。
+推荐在仓库根目录运行 `.\scripts\dev.ps1` 同时启动 Rust 后端和 Vite，并自动设置代理鉴权。
 
 ## 构建
 

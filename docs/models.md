@@ -1,5 +1,7 @@
 # 模型协议与生图
 
+首次配置与设置页共用 `POST /api/providers`。供应商显示名称 `name` 可省略或留空。新建时仍需填写 Base URL、API Key 和至少一个模型 ID。编辑时留空密钥只能在原地址沿用已保存的密钥。
+
 ## 协议模式
 
 供应商条目的 `api_mode` 决定请求走哪条线，空值表示按供应商默认：
@@ -94,3 +96,7 @@ Anthropic Messages 和 OpenAI Responses 客户端把 401、403、429 和超时�
 
 - 后端：`tests/responses_test.py`、`tests/imagegen_test.py`、`tests/multimodal_test.py`、`tests/api_mode_test.py`。
 - 前端：`cd frontend; npm run typecheck`。
+
+## 独立 Rust 后端进度（2026-12-15）
+
+Rust 端优先从当前供应商选择 image 模型，再查找其他供应商。已离线回放 OpenAI 兼容的 generations 和 edits 接口、base64 返回及图片事件。参考图最多四张，单张 8 MB，生成文件在工作区 .alembic/generated/，会话仅保存元数据。尚未支持仅返回 URL 的供应商。

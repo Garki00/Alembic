@@ -1,8 +1,8 @@
 // desktop/main.js
-// Electron 外壳：拉起 Python sidecar（python -m web），等它就绪后用内置浏览器打开。
+// Electron 外壳：拉起 Rust sidecar（--desktop），等它就绪后用内置浏览器打开。
 //
 // 关键点：
-// - 后端用 ALEMBIC_PORT=0 由系统分配端口，避免和别的服务撞车；
+// - 后端用 WEB_PORT=0 由系统分配端口，避免和别的服务撞车；
 // - 每次启动生成随机 token，窗口用 /?token=... 首开；本地静态服务器设置
 //   HttpOnly Cookie，前端同时从 URL 读取 token 作为 Bearer；
 // - 窗口/应用退出时连同子进程树一起结束，不留孤儿进程。
@@ -29,7 +29,7 @@ const UNINSTALL_COPY_DIR_ENV = "ALEMBIC_UNINSTALL_COPY_DIR";
 try {
   const bootDir = IS_UNINSTALL
     ? path.join(process.env.TEMP || os.tmpdir(), `alembic-uninstall-${process.pid}`)
-    : path.join(process.env.APPDATA || os.homedir(), "Alembic", "runtime");
+    : path.join(process.env.ALEMBIC_USER_DATA || path.join(process.env.LOCALAPPDATA || os.homedir(), "Alembic"), "runtime");
   fs.mkdirSync(bootDir, { recursive: true });
   fs.appendFileSync(
     path.join(bootDir, "boot.log"),
@@ -82,7 +82,7 @@ function pickUserData() {
   if (usableUserData(preferred)) return preferred;
 
   const fallbacks = [
-    path.join(app.getPath("appData"), "Alembic"),
+    path.join(app.getPath("appData"), "Alembic-Desktop"),
     path.join(app.getPath("temp"), "Alembic"),
   ].filter(Boolean);
   for (const dir of fallbacks) {
@@ -118,7 +118,6 @@ let win = null;
 let tray = null;
 let trayMenu = null;
 let quitting = false;
-let backendLog = [];
 let uninstallBusy = false;
 let uninstallLogPath = "";
 
@@ -160,60 +159,19 @@ log("main.js 已加载");
 // ---------------------------------------------------------------------------
 // Python 解释器
 // ---------------------------------------------------------------------------
-// 后端进程：打包版优先用自带 exe，开发版用仓库里的 .venv
-// ---------------------------------------------------------------------------
-const BACKEND_EXE = process.platform === "win32" ? "alembic-backend.exe" : "alembic-backend";
+const { desktopHome, launch } = require("./sidecar");
 
-function resolvePython() {
-  if (process.env.ALEMBIC_PYTHON) return process.env.ALEMBIC_PYTHON;
-  const candidates =
-    process.platform === "win32"
-      ? [path.join(PROJECT_ROOT, ".venv", "Scripts", "python.exe")]
-      : [path.join(PROJECT_ROOT, ".venv", "bin", "python")];
-  for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) return candidate;
-  }
-  return process.platform === "win32" ? "python" : "python3";
-}
-
-/**
- * 返回 { command, args, cwd, label }。
- *
- * 优先级：
- * 1. ALEMBIC_BACKEND 显式指定的可执行文件（开发时手动指向 dist/ 里的产物）；
- * 2. 打包后的应用：resources/backend/<exe>（electron-builder 的 extraResources）；
- * 3. 开发：仓库 .venv 里的 python -m web。
- */
 function resolveBackend() {
-  const override = process.env.ALEMBIC_BACKEND;
-  if (override && fs.existsSync(override)) {
-    return { command: override, args: [], cwd: path.dirname(override), label: "指定后端" };
+  const exe = "alembic-backend.exe";
+  const command = app.isPackaged
+    ? path.join(process.resourcesPath, "backend", exe)
+    : process.env.ALEMBIC_BACKEND || (process.argv.includes("--frozen")
+      ? path.join(PROJECT_ROOT, "dist", "alembic-rust", exe)
+      : path.join(PROJECT_ROOT, "rust", "backend", "target", "debug", exe));
+  if (!path.isAbsolute(command) || !fs.existsSync(command)) {
+    throw new Error(`找不到 Rust 后端，请先构建：${command}`);
   }
-
-  // 开发时想验证「打包后的后端」，用 `npm run start:frozen`（或 --frozen）
-  const localBuild = path.join(PROJECT_ROOT, "dist", "alembic-backend", BACKEND_EXE);
-  if (process.argv.includes("--frozen")) {
-    if (!fs.existsSync(localBuild)) {
-      throw new Error(`还没有构建后端：${localBuild}\n先运行 packaging/build.ps1`);
-    }
-    return { command: localBuild, args: [], cwd: path.dirname(localBuild), label: "本地打包后端" };
-  }
-
-  if (app.isPackaged) {
-    const packaged = path.join(process.resourcesPath, "backend", BACKEND_EXE);
-    if (fs.existsSync(packaged)) {
-      return { command: packaged, args: [], cwd: path.dirname(packaged), label: "打包后端" };
-    }
-    throw new Error(`安装包缺少后端程序：${packaged}`);
-  }
-
-  const python = resolvePython();
-  return {
-    command: python,
-    args: ["-m", "web"],
-    cwd: PROJECT_ROOT,
-    label: "源码后端",
-  };
+  return command;
 }
 
 /**
@@ -225,7 +183,7 @@ function resolveBackend() {
  * 3. 开发：仓库 frontend/dist（先运行 cd frontend && npm run build）。
  */
 function resolveFrontendRoot() {
-  const override = process.env.ALEMBIC_FRONTEND;
+  const override = !app.isPackaged && process.env.ALEMBIC_FRONTEND;
   if (override) {
     const dir = path.resolve(override);
     if (fs.existsSync(path.join(dir, "index.html"))) return dir;
@@ -274,16 +232,7 @@ function hideTrayMenu() {
 }
 
 function trayPreferencesFile() {
-  const appHome = (process.env.ALEMBIC_HOME || process.env.SMART_AGENT_HOME || "").trim();
-  const home = appHome
-    ? path.resolve(appHome)
-    : path.join(
-      process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"),
-      "Alembic",
-    );
-  const dataDir = (process.env.DATA_DIR || "").trim() || path.join(home, "data");
-  return (process.env.PREFERENCES_FILE || "").trim()
-    || path.join(dataDir, "preferences.json");
+  return path.join(desktopHome(process.env), "data", "preferences.json");
 }
 
 function resolveTrayTheme() {
@@ -408,101 +357,32 @@ function tail(file, limit = 40) {
   }
 }
 
-function waitForPortFile(file, timeoutMs = START_TIMEOUT_MS) {
-  const deadline = Date.now() + timeoutMs;
-  return new Promise((resolve, reject) => {
-    const tick = () => {
-      try {
-        const data = JSON.parse(fs.readFileSync(file, "utf8"));
-        if (data && Number(data.port)) {
-          resolve(Number(data.port));
-          return;
-        }
-      } catch (_) { /* 后端还没写出来 */ }
-      if (Date.now() > deadline) reject(new Error("等待后端端口超时"));
-      else setTimeout(tick, 150);
-    };
-    tick();
-  });
-}
-
-function startBackend() {
+async function startBackend() {
   const token = crypto.randomBytes(24).toString("hex");
-  const dir = runtimeDir();
-  const portFile = path.join(dir, "sidecar.json");
-  const logPath = path.join(dir, "backend.log");
-
-  let target;
+  const logPath = path.join(runtimeDir(), "backend.log");
+  const command = resolveBackend();
+  const fd = fs.openSync(logPath, "a");
+  let ready;
   try {
-    target = resolveBackend();
-  } catch (error) {
-    return Promise.reject(error);
+    ({ child: backend, ready } = launch(command, process.env, token, fd, START_TIMEOUT_MS));
+  } finally {
+    fs.closeSync(fd);
   }
-
+  log(`Rust 后端启动 pid=${backend.pid}`);
+  let started = false;
+  backend.once("exit", (code) => {
+    if (quitting || !started) return;
+    // 先关闭反代，避免旧端口被复用时转发鉴权信息。
+    stopBackend();
+    showError(new Error(`后端意外退出（code=${code}）。`));
+  });
   try {
-    fs.rmSync(portFile, { force: true });
-  } catch (_) { /* 没旧文件也无所谓 */ }
-
-  log(`启动后端：${target.label} ${target.command} ${target.args.join(" ")}（cwd=${target.cwd}）`);
-
-  // 用文件描述符而不是管道：受限环境里管道 stdio 会被拒（spawn EPERM），
-  // 顺便把后端日志完整留档。日志文件打不开也不能挡住启动。
-  let stdioOut = "ignore";
-  try {
-    stdioOut = fs.openSync(logPath, "a");
+    const port = await ready;
+    started = true;
+    return { port, token };
   } catch (error) {
-    log(`后端日志文件打不开（${error.code || error.message}），改为丢弃输出`);
+    throw new Error(`${error.message}\n${tail(logPath)}`);
   }
-  backend = spawn(target.command, target.args, {
-    cwd: target.cwd,
-    env: {
-      ...process.env,
-      ALEMBIC_TOKEN: token,
-      ALEMBIC_PORT: "0",
-      ALEMBIC_PORT_FILE: portFile,
-      PYTHONUNBUFFERED: "1",
-      PYTHONIOENCODING: "utf-8",
-    },
-    stdio: ["ignore", stdioOut, stdioOut],
-    windowsHide: true,
-  });
-  if (typeof stdioOut === "number") fs.closeSync(stdioOut); // 子进程已经继承句柄
-  log(`后端进程已启动 pid=${backend.pid}`);
-
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const finish = (error, value) => {
-      if (settled) return;
-      settled = true;
-      if (error) reject(error);
-      else resolve(value);
-    };
-
-    backend.on("error", (error) => {
-      log(`后端启动失败：${error.message}`);
-      finish(new Error(`无法启动后端：${error.message}\n\n程序：${target.command}`));
-    });
-
-    backend.on("exit", (code, signal) => {
-      log(`后端退出 code=${code} signal=${signal}`);
-      if (quitting) return;
-      if (!settled) {
-        finish(new Error(`后端退出（code=${code}, signal=${signal}）。\n\n${tail(logPath)}`));
-        return;
-      }
-      log(`后端意外退出（code=${code}），显示错误页`);
-      showError(new Error(`智能体服务意外退出（code=${code}）。\n\n${tail(logPath)}`));
-    });
-
-    waitForPortFile(portFile)
-      .then((port) => {
-        log(`后端已就绪，端口 ${port}`);
-        finish(null, { port, token });
-      })
-      .catch((error) => {
-        finish(new Error(`${error.message}。\n\n${tail(logPath)}`));
-      });
-  });
 }
 
 function waitForHealth(port, timeoutMs = START_TIMEOUT_MS) {
@@ -642,7 +522,7 @@ function createWindow() {
   });
 
   win.webContents.on("did-fail-load", (_event, code, description, url) => {
-    log(`页面加载失败：${code} ${description} ${url}`);
+    log(`页面加载失败：${code} ${description}`);
   });
 
   app.on("child-process-gone", (_event, details) => {
@@ -657,7 +537,7 @@ function createWindow() {
 
   win.webContents.on("did-finish-load", async () => {
     const url = win.webContents.getURL();
-    log(`页面加载完成：${url.startsWith("data:") ? "启动页" : url}`);
+    log(`页面加载完成：${url.startsWith("data:") ? "启动页" : url.split("?")[0]}`);
     if (!IS_SMOKE) return;
     if (!url.startsWith("http://127.0.0.1")) return; // 启动页/错误页不做应用自检
 
@@ -676,17 +556,21 @@ function createWindow() {
         const tools = document.querySelectorAll(".tool-card").length;
         return JSON.stringify({ title: document.title, workspaces, sessions, tools });
       })()`);
+      const checked = await win.webContents.executeJavaScript(`fetch('/api/bootstrap').then(async res => res.ok && (await res.json()).tools.length > 0)`);
+      if (!checked || !tray || tray.isDestroyed()) throw new Error("桌面鉴权或托盘自检失败");
+      report = JSON.stringify({ ...JSON.parse(report), authenticated: true, tray: true, backendPid: backend.pid });
       console.log(`SMOKE_OK ${report}`);
     } catch (error) {
       report = JSON.stringify({ error: error.message });
       console.log(`SMOKE_FAIL ${error.message}`);
     }
     writeSmokeReport(report);
-    setTimeout(() => app.quit(), 300);
+    setTimeout(quitFromTray, 300);
   });
 
-  win.loadURL(pageUrl(LOADING_HTML)).catch(() => {
-    /* 被错误页替换时会走到这里，属正常情况 */
+  const splashReady = win.loadURL(pageUrl(LOADING_HTML)).catch((error) => {
+    // 启动页是临时页面，失败后仍可打开主界面。不要把完整 data URL 写入日志。
+    log(`启动页加载未完成（${error.code || error.errno || "未知错误"}）`);
   });
   win.on("closed", () => {
     win = null;
@@ -709,10 +593,16 @@ function createWindow() {
       app.quit();
     }, 45000).unref();
   }
+  return splashReady;
 }
 
-function loadApp(port, token) {
-  return win.loadURL(`http://127.0.0.1:${port}/?token=${token}`);
+async function loadApp(port, token) {
+  try {
+    await win.loadURL(`http://127.0.0.1:${port}/?token=${token}`);
+  } catch (error) {
+    // Electron 的异常消息含完整请求地址，不能把登录令牌传给日志和错误页。
+    throw new Error(`主界面加载失败（${error.code || error.errno || "未知错误"}）`);
+  }
 }
 
 function showError(error) {
@@ -1134,7 +1024,7 @@ function registerUninstallIpc() {
     const progressFile = path.join(workDir, "progress.jsonl");
     const logPath = path.join(workDir, "uninstall.log");
     uninstallLogPath = logPath;
-    const appHome = receipt.app_home || receipt.paths?.app_home || path.join(process.env.APPDATA || "", "Alembic");
+    const appHome = receipt.app_home || receipt.paths?.app_home || path.join(process.env.APPDATA || "", "Alembic-Rust");
     const localAppData = receipt.paths?.local_app_data || path.join(process.env.LOCALAPPDATA || "", "Alembic");
     const ownerName = receipt.owner || `${process.env.USERDOMAIN || ""}\\${process.env.USERNAME || ""}`;
 
@@ -1218,12 +1108,12 @@ function stopBackend() {
     server.close().catch(() => { /* 已经在关 */ });
   }
   if (!backend || backend.exitCode !== null) return;
-  if (process.platform === "win32") {
-    // Python 会再拉起子进程，直接结束整棵进程树
-    spawn("taskkill", ["/pid", String(backend.pid), "/T", "/F"], { windowsHide: true });
-  } else {
-    backend.kill("SIGTERM");
-  }
+  if (!backend.stdin.writableEnded) backend.stdin.end();
+}
+
+function quitFromTray() {
+  quitting = true;
+  app.quit();
 }
 
 function registerDesktopIpc() {
@@ -1261,8 +1151,7 @@ function registerDesktopIpc() {
       const error = await shell.openPath(runtimeDir());
       if (error) log(`打开日志目录失败：${error}`);
     } else if (action === "quit") {
-      quitting = true;
-      app.quit();
+      quitFromTray();
     }
     return { ok: true };
   });
@@ -1288,13 +1177,10 @@ const gotLock = app.requestSingleInstanceLock();
 const otherInstance = gotLock ? 0 : runningInstancePid();
 log(`单实例锁：${gotLock}${otherInstance ? `，已有实例 pid=${otherInstance}` : ""}`);
 
-if (!gotLock && otherInstance) {
+if (!gotLock) {
   log("已有实例在运行，退出本次启动");
   app.quit();
 } else {
-  if (!gotLock) {
-    log("单实例锁不可用（目录可能不可写），继续启动");
-  }
   try {
     fs.writeFileSync(path.join(USER_DATA, "instance.pid"), String(process.pid));
   } catch (_) { /* 写不了就退化成允许多实例 */ }
@@ -1321,8 +1207,8 @@ if (!gotLock && otherInstance) {
       return;
     }
     // 先把窗口显示出来（启动页），避免「启动后什么都没有」
-    createWindow();
-    if (!IS_SMOKE) createTray();
+    const splashReady = createWindow();
+    createTray();
     log("窗口已创建，拉起后端");
     try {
       const { port, token } = await startBackend();
@@ -1333,6 +1219,9 @@ if (!gotLock && otherInstance) {
         token,
         log,
       });
+      // Rust 可能先于启动页就绪。重叠导航会把启动页的 -3 误报给已成功的主界面。
+      await splashReady;
+      if (quitting || !win || win.isDestroyed() || !frontendServer) return;
       log(`后端进程已启动，先加载界面（前端端口 ${frontendServer.port}）`);
       await loadApp(frontendServer.port, token);
       waitForHealth(port).catch((error) => {
@@ -1340,6 +1229,8 @@ if (!gotLock && otherInstance) {
         showError(error);
       });
     } catch (error) {
+      await splashReady;
+      if (quitting || !win || win.isDestroyed()) return;
       log(`启动失败：${error.message || error}`);
       showError(error);
       if (IS_SMOKE) {
@@ -1368,4 +1259,3 @@ app.on("before-quit", () => {
   scheduleUninstallerCopyCleanup();
 });
 process.on("exit", stopBackend);
-

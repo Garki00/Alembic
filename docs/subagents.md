@@ -1,5 +1,11 @@
 # 子代理
 
+## 独立 Rust 后端（M2）
+
+按内置、数据目录 `data/agents/`、工作区 `.alembic/agents/` 的顺序加载 Markdown 与 YAML 头，同名后者优先。用户和项目定义不套用内置类型的模型偏好。支持 tools、disallowedTools、model、thinking、permissionMode、injectContext 和 background。子任务只能收紧父权限，不能递归委派。显式模型或推理档位不可用时返回对应错误。
+
+前台审批随父轮传递，后台审批通过 `/api/subagents/events` 订阅，仍由审批接口回执。没有可用接收端时拒绝。后台完成通知可触发一次内部续跑，send_message 用于续接已完成的子会话。实验设置 praise_subagent 默认关闭，启用后仅对成功报告发起不带工具的点评请求，与同父任务共享模型请求队列。点评只通过 praise 事件发送，失败或超时不影响报告。
+
 子代理把一段独立的多步工作交给子运行完成，父对话只保留结论。每个子代理有自己的会话历史、工具面和上下文压缩，可以前台等待，也可以后台运行并在完成时回到父会话继续。
 
 ## 使用方式
@@ -76,6 +82,8 @@ background: false
 
 ## 运行语义
 
+源码版加载 Rust 库时，Rust 和 Python 分别计算子代理可用工具。结果冲突或原生调用失败时，本次子代理不获得任何工具。两端只交换工具名称。
+
 - **模型**：省略 `model` 时继承父轮模型；显式 `model` 必须解析成功，否则任务以 `subagent_model_unavailable` 失败。省略 `thinking` 时沿用该模型已保存的档位；显式档位不受支持时以 `subagent_thinking_unavailable` 失败，不降级运行。
 - **模型请求准入**：同一父会话的所有子代理共享一条独立的 FIFO 准入队列；并发模型请求数不超过 `MAX_CONCURRENT_SUBAGENT_MODEL_REQUESTS`（默认 2），超出的请求按到达顺序等待，等待期间会响应任务取消。
 - **工具**：子代理拿到父会话**已启用**工具与 profile 工具面的交集，再去掉 `agent` / `send_message` / `wait_agent`；延迟工具也会构建，由子会话自己的 `tools_search` 按需加载 schema。
@@ -135,3 +143,7 @@ background: false
 - `agents/model_factory.py`：从模型配置创建 chat model，Web 与 CLI 共用。
 - `tools/subagent.py`：`agent` 与 `send_message` 工具。
 - `web/server.py`：子代理接口与续跑注入；`web/event_hub.py`：事件扇出。
+
+## 独立 Rust 后端进度（2026-12-15）
+
+Rust 端使用独立子会话和父会话共享的 Tokio FIFO 信号量，支持 general-purpose、只读 Explore、继续对话、后台通知、等待与停止。子代理不允许再次委派，报告逐行缩进。前台共享父审批，后台需要审批时拒绝。自定义 profile、运行中转后台、完整进度和点评尚未对齐。任务索引仅存在于进程内，重启后不会重建。

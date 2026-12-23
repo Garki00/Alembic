@@ -1,5 +1,5 @@
 ﻿# scripts/reset-config.ps1
-# 清除本机 Alembic（以及旧版 SmartAgent）的配置数据，方便重新查看初始化向导。
+# 清除当前 Rust 版 Alembic 的配置数据，方便重新查看初始化向导。
 #
 # 默认只删除配置目录（data/），保留会话历史（memory/）；
 # 需要连会话一起清空时加 -IncludeSessions。
@@ -37,25 +37,6 @@ function Get-RoamingRoot {
     return [IO.Path]::GetTempPath()
 }
 
-# 优先让应用自己的 settings 决定 app_home（会读取 .env 与 ALEMBIC_HOME）。
-function Get-ConfiguredAlembicHome {
-    $python = Join-Path $repoRoot ".venv\Scripts\python.exe"
-    if (-not (Test-Path -LiteralPath $python)) { return "" }
-    Push-Location $repoRoot
-    try {
-        $lines = & $python -c "from config.settings import settings; print(settings.app_home)" 2>$null
-        if ($LASTEXITCODE -eq 0 -and $lines) {
-            $value = ($lines | Select-Object -Last 1).ToString().Trim()
-            if ($value) { return [IO.Path]::GetFullPath($value) }
-        }
-    } catch {
-        # 读取失败时回落到环境变量 / APPDATA
-    } finally {
-        Pop-Location
-    }
-    return ""
-}
-
 function Get-AppHome([string]$EnvName, [string]$DefaultLeaf) {
     $custom = Get-EnvValue $EnvName
     if ($custom) {
@@ -65,14 +46,12 @@ function Get-AppHome([string]$EnvName, [string]$DefaultLeaf) {
     return [IO.Path]::GetFullPath((Join-Path (Get-RoamingRoot) $DefaultLeaf))
 }
 
-$roaming = Get-RoamingRoot
-$defaultAlembic = [IO.Path]::GetFullPath((Join-Path $roaming "Alembic"))
-$defaultSmart = [IO.Path]::GetFullPath((Join-Path $roaming "SmartAgent"))
-
-$configuredAlembic = Get-ConfiguredAlembicHome
-$alembicHome = if ($configuredAlembic) { $configuredAlembic } else { Get-AppHome "ALEMBIC_HOME" "Alembic" }
-$smartHome = Get-AppHome "SMART_AGENT_HOME" "SmartAgent"
-
+$alembicHome = Get-AppHome "ALEMBIC_HOME" "Alembic-Rust"
+# Rust 开发数据与旧版数据隔离，防止误删旧版历史和仓库种子。
+$homePath = $alembicHome.TrimEnd('\','/')
+if ($homePath -in @($repoRoot, (Join-Path (Get-RoamingRoot) 'Alembic'), (Join-Path (Get-RoamingRoot) 'SmartAgent'))) {
+    throw '拒绝重置仓库或旧版数据目录。'
+}
 $script:targets = @()
 
 function Add-Target([string]$Path) {
@@ -86,21 +65,16 @@ function Add-Target([string]$Path) {
     if ($script:targets -notcontains $full) { $script:targets += $full }
 }
 
-# 当前生效目录 + 默认目录都清（ALEMBIC_HOME 自定义时两者可能不同）
-foreach ($appHome in @($alembicHome, $defaultAlembic) | Select-Object -Unique) {
-    Add-Target (Join-Path $appHome "data")
-    if ($IncludeSessions) { Add-Target (Join-Path $appHome "memory") }
-}
-foreach ($appHome in @($smartHome, $defaultSmart) | Select-Object -Unique) {
-    Add-Target (Join-Path $appHome "data")
-    if ($IncludeSessions) { Add-Target (Join-Path $appHome "memory") }
-}
-if (-not $KeepRepoSeed) {
-    Add-Target (Join-Path $repoRoot "data")
-    if ($IncludeSessions) { Add-Target (Join-Path $repoRoot "memory") }
-}
-
+# 只处理当前 Rust 数据目录，保留归档后端的数据与仓库种子。
+Add-Target (Join-Path $alembicHome "data")
+if ($IncludeSessions) { Add-Target (Join-Path $alembicHome "memory") }
 $existing = @($script:targets | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
+
+foreach ($target in $existing) {
+    for ($dir = Get-Item -LiteralPath $target -Force; $null -ne $dir; $dir = $dir.Parent) {
+        if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "拒绝通过重解析点重置配置 $dir" }
+    }
+}
 
 function Get-DirInfo([string]$Path) {
     $files = @(Get-ChildItem -LiteralPath $Path -Recurse -File -Force -ErrorAction SilentlyContinue)
@@ -133,18 +107,6 @@ if (-not $IncludeSessions) {
 
 Write-Host ""
 Write-Host "提示：请先停止正在运行的后端/前端；运行中的进程可能把配置重新写回。" -ForegroundColor Yellow
-
-$envFile = Join-Path $repoRoot ".env"
-$hasKey = [bool]$env:DEEPSEEK_API_KEY
-$hasModel = [bool]$env:MODEL_NAME
-if (Test-Path -LiteralPath $envFile) {
-    $envText = Get-Content -LiteralPath $envFile -Raw -ErrorAction SilentlyContinue
-    if ($envText -match "(?m)^\s*DEEPSEEK_API_KEY\s*=\s*\S") { $hasKey = $true }
-    if ($envText -match "(?m)^\s*MODEL_NAME\s*=\s*\S") { $hasModel = $true }
-}
-if ($hasKey -and $hasModel) {
-    Write-Warning "检测到 DEEPSEEK_API_KEY 与 MODEL_NAME（来自 .env 或当前终端）；首次启动会自动生成供应商，不会进入初始化向导。需要看向导时请临时注释 MODEL_NAME。"
-}
 
 if ($DryRun) {
     Write-Host ""
@@ -196,4 +158,4 @@ if ($failed) {
 
 Write-Host ""
 Write-Host "完成。" -ForegroundColor Green
-Write-Host "下次启动后端/前端时，如果 data 目录为空且 .env 没有同时配置 DEEPSEEK_API_KEY + MODEL_NAME，就会显示初始化向导。"
+Write-Host "下次启动后端/前端时，如果 data 目录为空，就会显示初始化向导。"

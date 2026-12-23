@@ -1,6 +1,6 @@
 # ALEMBIC 交接文档（HANDOVER）
 
-> 给接手的智能体 / 开发者：先读这一份，再动代码。
+> 本文记录旧 Python 版本。当前开发入口与进度请见 [Rust 迁移计划](rust-core-migration.md)。
 > 最后更新：2026-11-21，恢复 Electron 桌面版（本地静态前端 + `/api` 代理），安装器改为
 > 原生 NSIS，主程序和安装器默认管理员；安装时自动创建命令沙盒、校验内置运行时。
 > 发布流程见 [packaging.md](packaging.md)。此前一轮完成 Windows 原生命令沙盒、

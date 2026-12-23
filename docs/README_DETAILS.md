@@ -1,6 +1,6 @@
 # ALEMBIC
 
-ALEMBIC 是一个本地优先的智能体工作区。后端使用 Python + FastAPI，前端使用 Vue 3 + Vite + TypeScript，两者通过 `/api` 与 SSE 通信。模型配置、工具、审批、工作区和会话都保存在本机，浏览器打开界面即可使用。
+ALEMBIC 是一个本地优先的智能体工作区。后端使用 独立 Rust 进程，前端使用 Vue 3 + Vite + TypeScript，两者通过 `/api` 与 SSE 通信。模型配置、工具、审批、工作区和会话都保存在本机，浏览器打开界面即可使用。
 
 - 默认使用模型原生工具调用，也可以切换到文本 ReAct 循环。
 - 读写工作区文件、搜索、打补丁、执行命令、管理后台进程与 Git。
@@ -27,68 +27,7 @@ ALEMBIC 是一个本地优先的智能体工作区。后端使用 Python + FastA
 
 ## 1. 快速开始
 
-环境要求：
-
-- Python 3.11 及以上
-- [uv](https://docs.astral.sh/uv/)
-- Node.js（20.19–20.x 或 22.12+）与 npm
-- 原生命令沙盒需要 Windows 10 1809+ x64 和本地 NTFS 工作区。
-
-首次安装依赖：
-
-```powershell
-uv sync
-
-cd frontend
-npm install
-cd ..
-```
-
-Windows 命令工具在启动命令时准备受限令牌和工作区权限。没有可用沙盒时，命令工具返回 `sandbox_unavailable`。
-
-一键启动后端与前端：
-
-```powershell
-.\scripts\dev.ps1
-```
-
-脚本会检查虚拟环境、启动 FastAPI 和 Vite，并在浏览器打开 `http://127.0.0.1:5173`。首次运行时如果缺少 `frontend/node_modules`，脚本会自动安装前端依赖。常用参数：
-
-```powershell
-.\scripts\dev.ps1 -NoBrowser                  # 不自动打开浏览器
-.\scripts\dev.ps1 -BackendPort 8001 -FrontendPort 5174
-.\scripts\dev.ps1 -SkipInstall                # 已装好依赖时跳过检查
-```
-
-如果 npm 安装失败，可以指定镜像源：
-
-```powershell
-$env:ALEMBIC_NPM_REGISTRY = "https://registry.npmmirror.com"
-.\scripts\dev.ps1
-```
-
-也可以分别启动：
-
-```powershell
-# 终端 1：后端 http://127.0.0.1:8000
-.\.venv\Scripts\python.exe -m web
-
-# 终端 2：前端 http://127.0.0.1:5173
-cd frontend
-npm run dev
-```
-
-后端只提供 `/api`，根地址 `http://127.0.0.1:8000` 返回 API 说明，不展示页面。浏览器请打开前端地址。
-
-构建前端产物：
-
-```powershell
-cd frontend
-npm run build       # vue-tsc 类型检查 + vite build
-npm run preview     # 4173 端口预览，/api 仍代理到后端
-```
-
-命令行的用法见[第 7 节](#7-命令行)。
+按[准备说明](../README.md#快速开始)安装工具链。在仓库根目录运行 `.\scripts\dev.ps1`，默认启动后端 8000 和前端 5173。可指定 -BackendPort、-FrontendPort、-NoBrowser、-SkipInstall。加 -Check 使用临时数据目录检查启动、代理和鉴权，检查结束后退出。
 
 ## 2. 首次使用与界面
 
@@ -106,6 +45,8 @@ npm run preview     # 4173 端口预览，/api 仍代理到后端
 向导只认「配置文件在不在」：配置文件已经存在、但供应商被删光时不会再弹向导，而是在对话区显示「当前没有可用的供应商」和「立刻设置」按钮。如果 `.env` 或当前终端里已经同时设置了 `DEEPSEEK_API_KEY` 与 `MODEL_NAME`，首次启动会自动生成一个供应商并跳过向导。需要重新查看向导时，见[重置配置](#83-重置配置)。
 
 ### 2.2 工作区与对话
+
+![工作区会话列表、代码高亮与消息输入区](screenshots/workspace.png)
 
 界面采用纸白与薄荷绿的编辑排版风格。左侧栏顶部是三个图标按钮：视图选项、搜索、添加工作区；这三个按钮上方还有一行「新对话」，用于在当前选中的工作区开一个新对话。
 
@@ -485,7 +426,6 @@ Unix 时间戳：1793755271
 
 无法识别时返回以 `Error:` 开头的说明，并附带相近候选。`list_timezones(keyword)` 可以列出支持的地区与 IANA 名称。
 
-Windows 默认不带 IANA 时区数据库，Python 的 `zoneinfo` 需要 `tzdata` 包（已写入 `pyproject.toml`，`uv sync` 会自动安装）。如果运行环境缺少 `tzdata`，工具会退回内置常用时区偏移表，并在结果中以「注意：」标注未应用夏令时；此时有夏令时的地区可能相差 1 小时。
 
 ### 5.9 新增工具
 
@@ -581,6 +521,8 @@ Error: [read_required] 写入前必须先读取 a.txt 的现有内容。
 
 ### 6.2.1 权限规则
 
+![设置中的工具权限规则示例](screenshots/permissions.png)
+
 规则先于权限模式判定，顺序固定为「拒绝 → 询问 → 计划闸门 → alwaysAsk → 免审批放行 → 允许 → 模式默认」：
 
 - **拒绝**：命中即拦截，权限模式、`yolo` 与「始终允许」都不能放行；返回 `Error: [denied_by_rule]`。
@@ -650,51 +592,13 @@ Windows 后端以受限令牌和低完整性级别启动命令。工作区和每
 
 ## 7. 命令行
 
-```powershell
-.\.venv\Scripts\python.exe main.py "北京现在几点？"         # 单轮提问，接着当前会话聊
-.\.venv\Scripts\python.exe main.py                         # 交互模式（多轮上下文）
-.\.venv\Scripts\python.exe main.py --debug "东京现在几点？"  # 额外打印本轮消息轨迹
-.\.venv\Scripts\python.exe main.py --session work "..."     # 指定会话，历史跨进程复用
-.\.venv\Scripts\python.exe main.py --new                    # 清空当前会话后再开始
-.\.venv\Scripts\python.exe main.py --list-sessions          # 列出已保存的会话
-```
-
-命令行默认工作区是当前目录，可用 `WORKSPACE_DIR` 指定。文件类工具直接读写所在目录；审批读取通用设置里的权限模式（默认「构建」），命令执行前会在终端询问。命令同样经过沙盒；没有可用沙盒时命令工具会返回 `sandbox_unavailable`。
-
-命令行与网页端有两处独立配置：
-
-- 模型：命令行读取 `DEEPSEEK_API_KEY` 与 `MODEL_NAME`，不使用网页端的供应商列表。没有默认模型名，两个变量都必须配置。
-- 工具：命令行使用注册表里默认启用的条目，不读取网页端的工具开关和参数；需要凭据的工具仍可从 `.env` 的同名变量回退。
-
-### 交互命令
-
-| 命令 | 作用 |
-| --- | --- |
-| `/help` | 显示全部命令 |
-| `/new [会话ID]` | 开启新会话（清空历史，不填 ID 则按时间生成） |
-| `/session <会话ID>` | 切换到已有会话，继续之前的历史 |
-| `/sessions` | 列出已保存的会话 |
-| `/history [n]` | 查看当前会话最近 n 条消息 |
-| `/todos` | 查看当前会话的任务清单 |
-| `/approvals` | 查看本会话的「始终允许」；加 `clear` 全部清除 |
-| `/compact` | 立即压缩上下文（把较早对话生成摘要） |
-| `/status` | 查看轮次、消息数、token 估算与压缩阈值 |
-| `/debug` | 切换调试模式（打印消息轨迹） |
-| `/exit` / `/quit` | 退出 |
+[旧版 Python CLI](../archive/README.md) 已归档。Rust 程序提供只读工具 JSON 行协议，完整对话使用 HTTP 和 SSE。启动和接口差异见[迁移说明](rust-core-migration.md)。
 
 ## 8. 数据、配置与接口
 
 ### 8.1 数据目录
 
-配置与会话不在安装目录里，默认放在用户级目录（安装到 `Program Files` 也能写）：
-
-| 平台 | 默认位置 |
-| --- | --- |
-| Windows | `%APPDATA%\Alembic\` |
-| macOS | `~/Library/Application Support/Alembic/` |
-| Linux | `$XDG_DATA_HOME/Alembic/`（默认 `~/.local/share/Alembic/`） |
-
-可用 `ALEMBIC_HOME` 覆盖整个目录。首次启动时，如果目标目录为空而仓库里还有 `data/`、`memory/`，会把它们复制过去（只复制、不删除，原目录保留可回退）；之后再改仓库里的文件不会再影响运行中的应用。
+桌面版默认写入 %APPDATA%\Alembic-Rust，开发脚本使用 %LOCALAPPDATA%\Alembic-Rust-Dev。独立运行可指定 ALEMBIC_HOME。旧版数据不会自动导入，参见[迁移和回退](packaging.md)。
 
 | 文件 | 内容 |
 | --- | --- |
@@ -709,52 +613,11 @@ Windows 后端以受限令牌和低完整性级别启动命令。工作区和每
 | `<home>/logs/processes/` | 后台进程日志（`MEMORY_DIR` 覆写时跟随其父目录） |
 | `<workspace>/.alembic/attachments/<会话ID>/` | 输入区导入的附件；工作区内的隐藏目录 |
 
-网页端保存的 API Key 与密钥参数只写入这些本地文件；接口只返回掩码。`python -m web` 启动时会打印实际数据目录。`DATA_DIR`、`MEMORY_DIR`、`MODELS_FILE`、`TOOLS_FILE`、`WORKSPACE_FILE`、`PREFERENCES_FILE` 可以分别覆盖对应路径。
+网页端保存的 API Key 与密钥参数只写入这些本地文件；接口只返回掩码。
 
 ### 8.2 环境变量
 
-| 变量 | 默认值 | 说明 |
-| --- | --- | --- |
-| `ALEMBIC_HOME` | 平台用户目录 | 整个数据根目录，见上一节 |
-| `DATA_DIR` | `<home>/data` | 网页配置目录 |
-| `MEMORY_DIR` | `<home>/memory` | 会话历史目录 |
-| `PREFERENCES_FILE` | `<data>/preferences.json` | 通用设置文件 |
-| `MODELS_FILE` / `TOOLS_FILE` / `WORKSPACE_FILE` | `<data>/models.json` 等 | 更细粒度的配置文件覆盖 |
-| `WORKSPACE_DIR` | 当前目录 | 命令行默认工作区 |
-| `SESSION_ID` | `default` | 命令行默认会话 ID |
-| `MODEL_NAME` | （未设置） | 命令行模型名；与 API Key 同时设置时也会在网页端生成供应商 |
-| `DEEPSEEK_API_KEY` | （未设置） | 命令行模型 API Key；网页端也可以用初始化向导配置其他供应商 |
-| `TERMINAL_PREFERENCE` | `powershell` | 命令行默认终端 |
-| `AGENT_ENGINE` | `tool_calling` | `tool_calling` 使用模型原生工具调用；`react` 走文本 ReAct |
-| `MODEL_CONTEXT_WINDOW` | `200000` | 模型上下文窗口（token），模型高级设置里的上下文长度优先 |
-| `COMPACT_TRIGGER_RATIO` | `0.8` | 触发压缩的窗口占比上限 |
-| `COMPACT_HEADROOM_TOKENS` | `65536` | 阈值之上为下一次回复与摘要预留的余量 |
-| `COMPACT_RETAIN_RATIO` | `0.16` | 压缩后逐字保留的对话占消息预算的比例 |
-| `COMPACT_MIN_RETAIN_TOKENS` | `1024` | 压缩重试逐次收紧保留预算时的下限 |
-| `COMPACT_OUTPUT_RESERVE_TOKENS` | `8192` | 模型未声明输出上限时用于预留的 token |
-| `COMPACT_RESERVE_TOKENS` | `12000` | 旧版固定预留；现在作为余量覆盖项，仅在显式传入时生效 |
-| `MAX_CONTEXT_TOKENS` | `0` | 绝对阈值覆盖；`0` 表示按窗口推导 |
-| `KEEP_RECENT_MESSAGES` | `12` | 显式传入 `keep_recent` 时改用消息条数保留（默认走 token 预算） |
-| `COMPACTION_RETRIES` | `1` | 压缩后仍超阈值时的额外尝试次数（0 表示只压一次） |
-| `COMPACT_SUMMARY_MAX_TOKENS` | `0` | 摘要请求的输出上限；`0` 表示不显式限制 |
-| `OVERFLOW_RECOVERY` | `1` | 上下文溢出错误后压缩并重试一次 |
-| `OVERFLOW_RETAIN_MESSAGES` | `4` | 溢出恢复时保留的最近消息数 |
-| `MAX_TOOL_OUTPUT_TOKENS` | `12000` | 单条工具输出写入历史的预算 |
-| `MAX_TOOL_OUTPUT_CHARS` | `48000` | 单个工具返回的字符上限（超出截断并标注）；`read_file` 改由 256 KiB 与 token 预算约束 |
-| `MAX_PARALLEL_TOOL_CALLS` | `10` | 同一批工具调用的并行上限（不限制一轮总调用次数） |
-| `REPEAT_TOOL_REMINDER` | `1` | 重复调用提醒开关；只提示，不阻断 |
-| `REPEAT_TOOL_REMINDER_THRESHOLDS` | `3,5,8` | 连续相同调用的提醒次数 |
-| `MODEL_MAX_RETRIES` | `3` | 模型调用失败重试次数 |
-| `APPROVAL_ENABLED` | `1` | 设为 `0` 关闭弹审批（命令策略仍生效） |
-| `QUESTION_MODE` | `blocking` | `blocking` 无超时；`timed` 前台超时后返回 pending |
-| `QUESTION_TIMEOUT` | `120` | `timed` 模式的默认前台等待秒数；单次调用可用 `timeout` 覆盖，`-1` 表示无限 |
-| `COMMAND_TIMEOUT` | `300` | `run_command` 默认超时（秒） |
-| `WEB_HOST` / `WEB_PORT` | `127.0.0.1` / `8000` | 后端监听地址 |
-| `FRONTEND_URL` | `http://127.0.0.1:5173` | 前端开发地址（日志与 `/` 返回里展示） |
-| `CORS_ORIGINS` | 本地 5173 / 4173 | 允许跨域的前端来源，逗号分隔 |
-| `ALEMBIC_TOKEN` | 未设置 | 设置后 API 需要 Bearer 或 Cookie 令牌 |
-| `ALEMBIC_PORT` | 未设置 | 覆盖监听端口，`0` 由系统分配 |
-| `QWEATHER_KEY_ID` / `QWEATHER_PROJECT_ID` / `QWEATHER_DEVELOPER_ID` / `QWEATHER_PRIVATE_KEY` / `QWEATHER_API_HOST` | 未设置 | 和风天气凭据；网页端建议在「设置 → 扩展 → 工具」填写 |
+独立 Rust 服务使用 ALEMBIC_HOME 选择数据目录，WEB_PORT 设置监听端口，ALEMBIC_TOKEN 用于鉴权。开发脚本自动生成临时令牌。旧版 Python 的环境配置仅适用于[归档版本](../archive/README.md)。
 
 前端自己的变量写在 `frontend/.env.local`：
 
@@ -767,7 +630,7 @@ Windows 后端以受限令牌和低完整性级别启动命令。工作区和每
 
 ### 8.3 重置配置
 
-[scripts/reset-config.ps1](../scripts/reset-config.ps1) 会清除当前与默认数据目录下的 `data/`，以及仓库里会被首次启动复制过去的示例 `data/`。默认不会改动代码、`.env`、工作区文件或会话历史。
+[scripts/reset-config.ps1](../scripts/reset-config.ps1) 只处理 ALEMBIC_HOME 或默认桌面目录下的 data。重置开发数据时先在当前终端将 ALEMBIC_HOME 设为开发脚本的数据目录，并用 -DryRun 核对目标。
 
 ```powershell
 # 双击 scripts\reset-config.cmd 也可以
@@ -781,8 +644,6 @@ Windows 后端以受限令牌和低完整性级别启动命令。工作区和每
 - 因为 `data/workspace.json` 也在被删的 `data/` 里，重置后工作区列表会消失，但会话历史还在。新版本的会话文件会记录所属工作区路径，后端启动时据此把工作区补回来，对话会重新出现在侧栏；升级前创建的旧会话没有这条路径，无法自动恢复，只能重新添加目录（旧会话文件仍留在 `memory/` 里）。
 - `-Backup` 的备份包含 API Key，请妥善保管。
 - 执行前请停止后端 / 前端，避免运行中的进程把配置重新写回。
-- `-KeepRepoSeed` 可保留仓库里的示例 `data/`（以及带 `-IncludeSessions` 时的 `memory/`）。
-- 如果 `.env` 或当前终端同时设置了 `DEEPSEEK_API_KEY` 与 `MODEL_NAME`，首次启动会自动生成供应商，不会进入初始化向导；需要看向导时请临时注释 `MODEL_NAME`。
 
 ### 8.4 HTTP API
 
@@ -808,75 +669,7 @@ Windows 后端以受限令牌和低完整性级别启动命令。工作区和每
 - `POST /api/approvals/{request_id}`、`GET /api/approvals`、`DELETE /api/approvals`
 - `POST /api/questions/{question_id}`
 
-`GET /docs` 提供 FastAPI 的交互式接口文档；启用访问令牌时需要先完成授权。
 
 ## 9. 开发、测试与打包
 
-### 9.1 目录结构
-
-```text
-main.py                 命令行入口（argparse + ChatCLI）
-run_backend.py          PyInstaller 入口，等价于 python -m web
-agents/
-  agent.py              模型 / 工具 / 引擎装配（同时产出回放前缀的摘要器）
-  approval.py           审批策略、中间件、终端提问器
-  context.py            会话、缓存感知压缩、会话持久化
-  compaction.py         前缀回放摘要、检查点框定、工具结果修剪、溢出识别
-  usage.py              提供方用量与缓存读/写桶的折算、轮次/会话聚合
-  react.py              可选文本 ReAct 循环
-  tool_exposure.py      请求暴露与延迟工具执行中间件
-config/
-  settings.py           环境变量与路径解析
-  storage.py            数据目录初始化与迁移
-  store.py              供应商 / 工具 / 工作区 / 偏好持久化
-prompts/
-  builder.py            系统提示词分段排序与拼接
-  sections/             前缀 / 身份 / 规则 / 界面 / 环境 / Git 快照 / Skill 分段
-  context.py            项目上下文文件加载
-  react.py              ReAct 格式与工具目录模板
-tools/
-  spec.py               工具声明类型（ToolSpec / ToolField / 风险与能力字段）
-  registry.py           工具声明汇总与能力矩阵派发
-  catalog.py            常驻 / 延迟工具目录、schema 加载与 deferred_tool_call
-  files.py documents.py images.py
-  fetch.py search.py download.py
-  patch.py git.py processes.py shell.py
-  todo.py questions.py time.py weather.py
-  paths.py command_policy.py command_brief.py env.py
-  winjob.py             Windows Job Object：按进程树停止命令
-  sandbox/
-    base.py             沙盒策略 / 状态 / 进程协议
-    windows_acl.py      Windows 受限令牌、工作区 ACL 与命令启动
-web/
-  server.py             路由、SSE、审批、工作区、供应商、进程视图
-  runtime.py            按当前设置装配 Agent
-  process_events.py     后台任务完成事件的分发
-  auth.py approvals.py questions.py
-frontend/
-  src/                  Vue 界面、Pinia 状态、Markdown 与 Diff 渲染
-  vite.config.ts        /api 代理与 5173 / 4173 端口
-scripts/
-  dev.ps1 dev.cmd       一键启动开发环境
-  provision_runtimes.py 下载、校验内置 Python、Node.js 与 pnpm
-  reset-config.ps1      重置配置
-desktop/                Electron 外壳（静态前端、API 代理与卸载界面）
-packaging/              PyInstaller、NSIS 与发布编排
-tests/                  *_test.py，全部离线
-```
-
-### 9.2 测试
-
-```powershell
-# 后端离线测试
-.\.venv\Scripts\python.exe -m unittest discover -s tests -p "*_test.py" -v
-
-# 前端：类型检查 + 生产构建
-cd frontend
-npm run build
-```
-
-后端测试全部离线运行。沙盒用例使用假后端，前端在生产构建时完成类型检查。
-
-### 9.3 桌面外壳与打包
-
-Electron 提供前端静态文件，将 `/api` 代理到本地 Python 后端，并管理窗口和托盘。`packaging/build-release.ps1` 构建前端、PyInstaller 后端和 Electron，随后生成 NSIS 安装包。安装位置可在向导中选择，产物位于 `build/release/out/`。 [桌面安装包与发布流程](packaging.md) · [Electron 开发说明](../desktop/README.md) · [前端开发说明](../frontend/README.md)
+参考[开发与测试](../README.md)、[Rust 离线验收](rust-core-migration.md)、[可移植运行库](runtimes.md)和[桌面发布流程](packaging.md)。Electron 提供前端静态文件，将 /api 代理到本地 Rust 后端，并管理窗口和托盘。

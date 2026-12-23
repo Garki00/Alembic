@@ -1,0 +1,40 @@
+[package]
+name = "alembic-backend"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto", "use_pem"] }
+calamine = "0.40"
+quick-xml = "0.42"
+pdf-extract = "0.10"
+scraper = "0.24"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+cap-std = "3"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+glob = "0.3"
+regex = "1"
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync"] }
+tokio-util = "0.7"
+tokio-stream = "0.1"
+reqwest = { version = "0.13", default-features = false, features = ["native-tls","json", "multipart"] }
+rmcp = { version = "3.14", default-features = false, features = ["client","transport-streamable-http-client-reqwest"] }
+uuid = { version = "1", features = ["v4"] }
+tempfile = "3"
+chrono-tz = "0.10"
+same-file = "1"
+base64 = "0.22"
+futures-util = "0.3"
+sha2 = "0.10"
+serde_yaml_ng = "0.10"
+rusqlite = { version = "0.44", features = ["bundled"] }
+
+[target.'cfg(windows)'.dependencies]
+rfd = { version = "0.17", default-features = false }
+alembic-windows-sandbox = { path = "windows-sandbox" }
