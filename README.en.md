@@ -21,6 +21,14 @@ ALEMBIC is a local-first agent workspace for working with files and code on your
 | --- | --- |
 | ![Model provider list in Settings](docs/screenshots/providers.png) | ![Tools, MCP, and Skills settings in dark mode](docs/screenshots/extensions-dark.png) |
 
+| Role conversations | Scheduled tasks |
+| --- | --- |
+| ![A writing partner helps draft a travel story](docs/screenshots/role-chat.png) | ![Scheduling a weekly summary of Git commits](docs/screenshots/automation-dark.png) |
+
+| Tool permissions | Custom prompts |
+| --- | --- |
+| ![Deny, ask and allow rules for file and command tools](docs/screenshots/permissions.png) | ![Prompt presets for code review, technical writing and test design](docs/screenshots/prompts-dark.png) |
+
 ## Quick start
 
 Use Windows x64, Rust with the MSVC toolchain and Windows SDK, Node.js 22.12+ and npm.

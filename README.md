@@ -21,6 +21,14 @@ ALEMBIC 是一个本地优先的智能体工作区。你可以用自己配置的
 | --- | --- |
 | ![设置界面中的模型供应商列表](docs/screenshots/providers.png) | ![深色主题下的工具、MCP 与 Skill 管理页面](docs/screenshots/extensions-dark.png) |
 
+| 角色对话 | 自动化任务 |
+| --- | --- |
+| ![与写作搭档讨论海边游记的开篇](docs/screenshots/role-chat.png) | ![设置每周汇总 Git 提交的自动化任务](docs/screenshots/automation-dark.png) |
+
+| 工具权限 | 自定义提示词 |
+| --- | --- |
+| ![为读取文件和执行命令设置拒绝、询问与允许规则](docs/screenshots/permissions.png) | ![代码审查、技术写作和测试设计的提示词预设](docs/screenshots/prompts-dark.png) |
+
 ## 快速开始
 
 准备 Windows x64、Rust MSVC 工具链、Windows SDK、Node.js 22.12+ 和 npm。
